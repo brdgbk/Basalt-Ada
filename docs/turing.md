@@ -27,6 +27,26 @@ ctest --test-dir build75 -L gpu --output-on-failure
 `turing_ptx_test` runs each sm_75 replacement below against a CPU reference and must print `all passed`. The parity
 tests compare the real kernels with their CPU references.
 
+`tools/check_turing.sh` runs all of it on the card and keeps one log, `turing-check-DATE/check.log`, with the files
+each step wrote beside it:
+
+```sh
+tools/check_turing.sh models/Qwen4-35B-A3B-NVFP4.basalt
+```
+
+1. The system: the commit, the card, its PCIe link, the driver, CUDA, RAM and the model file.
+2. The build into `build75` (`SKIP_BUILD=1` uses it as built).
+3. `turing_ptx_test`, then `ctest -L gpu`. A failed instruction test stops the run.
+4. `basalt doctor` on the model.
+5. The memory plan: the engine's dry run of the start (`--gpu-plan` with the model) at 8192 to 131072 cells, with int8
+   KV and the MTP drafter. Each line shows what goes on the card and how many experts the cache keeps. The run takes the
+   largest context whose cache keeps 90% of the experts it keeps at 8192 (`MAX_CONTEXT=N` sets it instead).
+6. A Qwen4 launch on a chat prompt with drafting off and on. Greedy output must be the same tokens both times.
+7. `basalt-bench`: the three decode fixtures and a 16384-token prompt (`PREFILL=N`), with the card's VRAM, power,
+   clocks and temperature sampled every second beside it.
+
+The summary lists each step as ok or failed and the `basalt serve` line with the chosen settings.
+
 ## How the kernels run on sm_75
 
 Turing lacks several instructions the Ada kernels use. `include/basalt/kernels/turing_ptx.cuh` defines
@@ -52,3 +72,5 @@ window width.
   the quality suite has not been run on Turing.
 - The v2 fused prompt kernels for IQ-quantized experts need more than 64 KB; the native kernels run in their place.
 - Speed is untuned: the synchronous copies give up the copy and compute overlap that `cp.async` gave.
+- The prompt's BF16 projections run through cuBLAS. A card it runs no BF16 product on stops at start with that
+  message rather than at the first prompt.
