@@ -65,10 +65,11 @@ Finding check_gpus(const std::vector<DoctorCard>& cards, bool known, int build_c
                  (c.name.empty() ? std::string("(unnamed)") : c.name) + " (" +
                  (cc_known ? cc_text(c.cc_major, c.cc_minor) : std::string("compute capability unknown")) + ")";
     }
-    if (build_cc == 89 && !usable) {
+    if ((build_cc == 89 || build_cc == 75) && !usable) {
         const std::string reason = cards.empty() ? "no GPU is visible (CUDA_VISIBLE_DEVICES may hide them)"
                                                  : "no compatible GPU is visible (found " + found + ")";
-        return {true, reason + ": this build needs an Ada Lovelace GPU of compute capability " + need};
+        return {true, reason + ": this build needs " + (build_cc == 75 ? "a Turing" : "an Ada Lovelace") +
+                          " GPU of compute capability " + need};
     }
     if (cards.empty())
         return {true, "no GPU is visible (CUDA_VISIBLE_DEVICES may hide them): Basalt needs a Blackwell GPU of compute "

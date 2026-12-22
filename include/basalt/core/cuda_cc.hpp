@@ -1,6 +1,7 @@
 // include/basalt/core/cuda_cc.hpp - the one compute capability this build's kernels are compiled for.
 //
-// 12.0 is a discrete Blackwell card; 12.1 is the integrated Blackwell GPU of a system-on-chip. The
+// 7.5 is Turing, 8.9 is Ada Lovelace, 12.0 is a discrete Blackwell card; 12.1 is the integrated Blackwell GPU of a
+// system-on-chip. The
 // build sets BASALT_CUDA_CC (cmake/target_arch.cmake) from CMAKE_CUDA_ARCHITECTURES; every "is this card ours" check
 // reads these names, so no file spells the number.
 #pragma once
@@ -13,9 +14,13 @@
 
 namespace basalt::core {
 
-inline constexpr int kCudaCC = BASALT_CUDA_CC;          ///< 120 or 121
+inline constexpr int kCudaCC = BASALT_CUDA_CC;          ///< 75, 89, 120 or 121
 inline constexpr int kCudaCCMajor = kCudaCC / 10;
 inline constexpr int kCudaCCMinor = kCudaCC % 10;
+
+/// The dynamic shared memory one block may opt into, and an SM's whole shared memory, on this build's cards.
+inline constexpr int kSmemOptIn = kCudaCC == 75 ? 64 * 1024 : 99 * 1024;
+inline constexpr int kSmemPerSm = kCudaCC == 75 ? 64 * 1024 : 100 * 1024;
 
 /// Whether a card of compute capability major.minor runs this build's main kernels.
 inline constexpr bool cuda_cc_is_ours(int major, int minor) { return major == kCudaCCMajor && minor == kCudaCCMinor; }
