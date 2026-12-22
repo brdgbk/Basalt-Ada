@@ -11,6 +11,8 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
+#include <type_traits>
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
 #define BASALT_TURING 1
@@ -61,20 +63,21 @@ __device__ __forceinline__ unsigned __reduce_xor_sync(unsigned m, unsigned v) {
 
 #if defined(__CUDACC__) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
 // cp.async of N bytes (4, 8 or 16) to the shared address `dst`, done synchronously; the first `src_bytes` come from
-// `src` and the rest are zero, as cp.async's src-size operand does.
+// `src` and the rest are zero, as cp.async's src-size operand does.  A whole copy or none is a predicated load and one
+// store, so the loads of several copies issue together; a partial copy goes byte by byte.
 template <int N>
 __device__ __forceinline__ void basalt_turing_cp(unsigned dst, const void* src, unsigned src_bytes = N) {
     static_assert(N == 4 || N == 8 || N == 16, "cp.async copies 4, 8 or 16 bytes");
-    void* d = __cvta_shared_to_generic(dst);
+    using V = std::conditional_t<N == 16, uint4, std::conditional_t<N == 8, uint2, uint32_t>>;
+    V v{};
     if (src_bytes >= (unsigned) N) {
-        if constexpr (N == 16) *static_cast<uint4*>(d) = *static_cast<const uint4*>(src);
-        else if constexpr (N == 8) *static_cast<uint2*>(d) = *static_cast<const uint2*>(src);
-        else *static_cast<uint32_t*>(d) = *static_cast<const uint32_t*>(src);
-    } else {
-        unsigned char* db = static_cast<unsigned char*>(d);
-        const unsigned char* sb = static_cast<const unsigned char*>(src);
+        v = *static_cast<const V*>(src);
+    } else if (__builtin_expect(src_bytes != 0, 0)) {
+        unsigned char b[N];
 #pragma unroll
-        for (int i = 0; i < N; ++i) db[i] = (unsigned) i < src_bytes ? sb[i] : 0;
+        for (int i = 0; i < N; ++i) b[i] = (unsigned) i < src_bytes ? static_cast<const unsigned char*>(src)[i] : 0;
+        memcpy(&v, b, N);
     }
+    *static_cast<V*>(__cvta_shared_to_generic(dst)) = v;
 }
 #endif
