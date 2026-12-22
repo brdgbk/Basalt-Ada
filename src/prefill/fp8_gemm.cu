@@ -130,11 +130,11 @@ __device__ __forceinline__ void stores_read() {
 }
 // 16 bytes to shared memory, the first `n` of them from src and zeros after
 __device__ __forceinline__ void cp16z(void* dst, const void* src, int n) {
-    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;",
-        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
-        "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
-        "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
-        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"(su(dst)), "l"(src), "r"(n) : "memory");
+#if BASALT_TURING
+    basalt_turing_cp<16>((unsigned) (su(dst)), (const void*) (src), (unsigned) (n));
+#else
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(su(dst)), "l"(src), "r"(n) : "memory");
+#endif
 }
 // byte offset of (row, logical byte) in a 128-byte-row tile the TMA wrote with the 128-byte swizzle
 __device__ __forceinline__ int sw(int row, int byte) { return row * BK + (byte ^ ((row & 7) << 4)); }
@@ -420,11 +420,11 @@ __device__ __forceinline__ void mma_e4m3(float& c0, float& c1, float& c2, float&
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 }
 __device__ __forceinline__ void cp16z(void* dst, const void* src, int n) {
-    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;",
-        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
-        "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
-        "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
-        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"(su(dst)), "l"(src), "r"(n) : "memory");
+#if BASALT_TURING
+    basalt_turing_cp<16>((unsigned) (su(dst)), (const void*) (src), (unsigned) (n));
+#else
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(su(dst)), "l"(src), "r"(n) : "memory");
+#endif
 }
 __device__ __forceinline__ int sw64(int row, int byte) { return row * BK + (byte ^ ((row & 3) << 4)); }
 

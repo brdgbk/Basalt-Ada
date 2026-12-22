@@ -177,12 +177,12 @@ __device__ __forceinline__ void cp16(void* dst, const void* src) {
         "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") :: "r"((unsigned) __cvta_generic_to_shared(dst)), "l"(src));
 }
 __device__ __forceinline__ void cp16z(void* dst, const void* src, bool valid) {   // zero-filled when !valid
-    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;\n",
-        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
-        "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
-        "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
-        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }")
+#if BASALT_TURING
+    basalt_turing_cp<16>((unsigned) ((unsigned) __cvta_generic_to_shared(dst)), (const void*) (src), (unsigned) (valid ? 16 : 0));
+#else
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
                  :: "r"((unsigned) __cvta_generic_to_shared(dst)), "l"(src), "r"(valid ? 16 : 0));
+#endif
 }
 __device__ __forceinline__ void cp_commit() { asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
     "\n") ::); }

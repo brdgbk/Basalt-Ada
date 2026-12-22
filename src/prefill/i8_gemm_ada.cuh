@@ -29,11 +29,11 @@ __device__ __forceinline__ void ada_ldsm2(unsigned& r0, unsigned& r1, unsigned a
     asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];\n" : "=r"(r0), "=r"(r1) : "r"(a));
 }
 __device__ __forceinline__ void ada_cp16z(void* dst, const void* src, int n) {
-    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;",
-        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
-        "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
-        "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
-        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"(ada_su(dst)), "l"(src), "r"(n) : "memory");
+#if BASALT_TURING
+    basalt_turing_cp<16>((unsigned) (ada_su(dst)), (const void*) (src), (unsigned) (n));
+#else
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(ada_su(dst)), "l"(src), "r"(n) : "memory");
+#endif
 }
 template <bool Planes>
 __device__ __forceinline__ int ada_sw(int row, int byte) {

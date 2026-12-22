@@ -31,16 +31,18 @@ __device__ __forceinline__ unsigned pack_h2(float lo, float hi) {
     return *reinterpret_cast<const unsigned*>(&h);
 }
 __device__ __forceinline__ void cp16(void* dst, const void* src, bool ok) {
-    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;\n",
-        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
-        "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
-        "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
-        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"(smem_u32(dst)), "l"(src), "r"(ok ? 16 : 0));
+#if BASALT_TURING
+    basalt_turing_cp<16>((unsigned) (smem_u32(dst)), (const void*) (src), (unsigned) (ok ? 16 : 0));
+#else
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(smem_u32(dst)), "l"(src), "r"(ok ? 16 : 0));
+#endif
 }
 __device__ __forceinline__ void cp8(void* dst, const void* src, bool ok) {
-    asm volatile(BASALT_TURING_PTX("cp.async.ca.shared.global [%0], [%1], 8, %2;\n",
-        "{ .reg .b32 t75_0, t75_1; .reg .pred t75_2; setp.ne.s32 t75_2, %2, 0; mov.b32 t75_0, 0;\n"
-        "mov.b32 t75_1, 0; @t75_2 ld.global.v2.b32 {t75_0, t75_1}, [%1]; st.shared.v2.b32 [%0], {t75_0, t75_1}; }") ::"r"(smem_u32(dst)), "l"(src), "r"(ok ? 8 : 0));
+#if BASALT_TURING
+    basalt_turing_cp<8>((unsigned) (smem_u32(dst)), (const void*) (src), (unsigned) (ok ? 8 : 0));
+#else
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 8, %2;\n" ::"r"(smem_u32(dst)), "l"(src), "r"(ok ? 8 : 0));
+#endif
 }
 __device__ __forceinline__ float h2f(uint16_t u) { return __half2float(__ushort_as_half(u)); }
 __device__ __forceinline__ float ex2(float x) {   // 2^x, -inf -> 0

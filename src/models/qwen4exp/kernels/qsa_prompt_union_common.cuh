@@ -91,9 +91,11 @@ __device__ __forceinline__ void cp4(void* dst, const void* src) {
         "{ .reg .b32 t75_0; ld.global.b32 t75_0, [%1]; st.shared.b32 [%0], t75_0; }") ::"r"(saddr(dst)), "l"(src));
 }
 __device__ __forceinline__ void cp8_zfill(void* dst, const void* src, bool valid) {
-    asm volatile(BASALT_TURING_PTX("cp.async.ca.shared.global [%0], [%1], 8, %2;\n",
-        "{ .reg .b32 t75_0, t75_1; .reg .pred t75_2; setp.ne.s32 t75_2, %2, 0; mov.b32 t75_0, 0;\n"
-        "mov.b32 t75_1, 0; @t75_2 ld.global.v2.b32 {t75_0, t75_1}, [%1]; st.shared.v2.b32 [%0], {t75_0, t75_1}; }") ::"r"(saddr(dst)), "l"(src), "r"(valid ? 8 : 0));
+#if BASALT_TURING
+    basalt_turing_cp<8>((unsigned) (saddr(dst)), (const void*) (src), (unsigned) (valid ? 8 : 0));
+#else
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 8, %2;\n" ::"r"(saddr(dst)), "l"(src), "r"(valid ? 8 : 0));
+#endif
 }
 __device__ __forceinline__ void cp_commit() { asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
     "\n") ::); }

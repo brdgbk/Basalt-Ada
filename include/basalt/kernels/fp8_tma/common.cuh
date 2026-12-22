@@ -245,13 +245,13 @@ __device__ __forceinline__ void cp_async_zfill(void* smem_dst, const void* gmem_
     static_assert(Bytes == 4 || Bytes == 8 || Bytes == 16, "cp_async_zfill supports 4, 8, or 16 bytes");
     if constexpr (Policy == Cache::cg) {
         static_assert(Bytes == 16, "cp.async.cg requires a 16-byte copy");
-        asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;\n",
-            "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
-            "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
-            "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
-            "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }")
+#if BASALT_TURING
+        basalt_turing_cp<16>((unsigned) (smem_addr(smem_dst)), (const void*) (gmem_src), (unsigned) (src_bytes));
+#else
+        asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
                      :
                      : "r"(smem_addr(smem_dst)), "l"(gmem_src), "r"(src_bytes));
+#endif
     } else {
 #if BASALT_TURING
         basalt_turing_cp<Bytes>(smem_addr(smem_dst), gmem_src, src_bytes);

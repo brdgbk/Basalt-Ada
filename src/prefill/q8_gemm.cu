@@ -455,16 +455,18 @@ constexpr int smem_bytes_ada() {
 
 __device__ __forceinline__ int sw(int row, int byte) { return row * BK + (byte ^ ((row & 7) << 4)); }
 __device__ __forceinline__ void cp16_z(void* dst, const void* src, bool ok) {
-    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;",
-        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
-        "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
-        "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
-        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"(su(dst)), "l"(src), "r"(ok ? 16 : 0) : "memory");
+#if BASALT_TURING
+    basalt_turing_cp<16>((unsigned) (su(dst)), (const void*) (src), (unsigned) (ok ? 16 : 0));
+#else
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(su(dst)), "l"(src), "r"(ok ? 16 : 0) : "memory");
+#endif
 }
 __device__ __forceinline__ void cp4_z(void* dst, const void* src, bool ok) {
-    asm volatile(BASALT_TURING_PTX("cp.async.ca.shared.global [%0], [%1], 4, %2;",
-        "{ .reg .b32 t75_0; .reg .pred t75_1; setp.ne.s32 t75_1, %2, 0; mov.b32 t75_0, 0;\n"
-        "@t75_1 ld.global.b32 t75_0, [%1]; st.shared.b32 [%0], t75_0; }") ::"r"(su(dst)), "l"(src), "r"(ok ? 4 : 0) : "memory");
+#if BASALT_TURING
+    basalt_turing_cp<4>((unsigned) (su(dst)), (const void*) (src), (unsigned) (ok ? 4 : 0));
+#else
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 4, %2;" ::"r"(su(dst)), "l"(src), "r"(ok ? 4 : 0) : "memory");
+#endif
 }
 __device__ __forceinline__ void cp_commit() { asm volatile(BASALT_TURING_PTX("cp.async.commit_group;",
     "") ::: "memory"); }

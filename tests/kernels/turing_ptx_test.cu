@@ -3,7 +3,7 @@
 //   mma m16n8k16 f16 (f32 and f16 accumulators), m16n8k16 bf16, m16n8k8 tf32, m16n8k32 e4m3,
 //   mma m16n8k16 / m16n8k32 s8 and m16n8k32 u8 x s8,
 //   cvt.rn.f16x2.e4m3x2 over every finite code, cvt.rn.bf16x2.f32, cvt.rna.tf32.f32, max.f16x2,
-//   cp.async of 4, 8 and 16 bytes with and without a zero src-size.
+//   cp.async of 4, 8 and 16 bytes with a full, a zero and a partial src-size.
 // On sm_80 and newer the same asm statements run the native instructions, so one test checks both.  Integer products
 // and the e4m3 one are exact; f16 / bf16 products are checked against an FP32-accumulation bound; tf32 inputs round to
 // f16 on sm_75 (10 mantissa bits, as tf32), so its bound is f16's.  Exit 77 without a GPU.
@@ -327,21 +327,21 @@ __global__ void k_cvt(const uint16_t* codes, uint32_t* e4m3_f16, const float* f,
     hmax[i] = r;
 }
 
-// cp.async into shared memory and back: 16, 8 and 4 bytes, the second half of each with a zero src-size
+// cp.async into shared memory and back: 16 bytes with a full, zero or 6-byte src-size, 8 bytes full or zero, 4 bytes
 __global__ void k_cp(const uint32_t* src, uint32_t* dst) {
     __shared__ __align__(16) uint32_t sm[3][32][4];
     const int lane = threadIdx.x;
     for (int i = 0; i < 12; ++i) (&sm[0][0][0])[lane * 12 + i] = 0xDEADBEEFu;
     __syncthreads();
-    const unsigned z = lane < 16 ? 16u : 0u;
+    const unsigned z = lane < 16 ? 16u : lane < 24 ? 0u : 6u;
     const unsigned s16 = (unsigned) __cvta_generic_to_shared(&sm[0][lane][0]);
     const unsigned s8 = (unsigned) __cvta_generic_to_shared(&sm[1][lane][0]);
     const unsigned s4 = (unsigned) __cvta_generic_to_shared(&sm[2][lane][0]);
-    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;",
-        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
-        "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
-        "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
-        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"(s16), "l"(src + lane * 4), "r"(z) : "memory");
+#if BASALT_TURING
+    basalt_turing_cp<16>((unsigned) (s16), (const void*) (src + lane * 4), (unsigned) (z));
+#else
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(s16), "l"(src + lane * 4), "r"(z) : "memory");
+#endif
     if (lane < 16) asm volatile(BASALT_TURING_PTX("cp.async.ca.shared.global [%0], [%1], 8;",
         "{ .reg .b32 t75_0, t75_1; ld.global.v2.b32 {t75_0, t75_1}, [%1]; st.shared.v2.b32 [%0], {t75_0, t75_1};\n"
         "}") ::"r"(s8), "l"(src + lane * 4) : "memory");
@@ -577,11 +577,12 @@ int main() {
         for (int lane = 0; lane < 32; ++lane)
             for (int w = 0; w < 4; ++w) {
                 const uint32_t v = src[lane * 4 + w];
-                ok = ok && d[0 * 128 + lane * 4 + w] == (lane < 16 ? v : 0u);                          // 16 bytes
+                const uint32_t part = w == 0 ? v : w == 1 ? (v & 0xFFFFu) : 0u;                        // 6 of 16 bytes
+                ok = ok && d[0 * 128 + lane * 4 + w] == (lane < 16 ? v : lane < 24 ? 0u : part);         // 16 bytes
                 ok = ok && d[1 * 128 + lane * 4 + w] == (w < 2 ? (lane < 16 ? v : 0u) : 0xDEADBEEFu);  // 8 bytes
                 ok = ok && d[2 * 128 + lane * 4 + w] == (w < 1 ? v : 0xDEADBEEFu);                     // 4 bytes
             }
-        check(ok, "cp.async 16 / 8 / 4 bytes, zero src-size");
+        check(ok, "cp.async 16 / 8 / 4 bytes, full, zero and partial src-size");
     }
     std::printf("%s\n", g_fail ? "FAILED" : "all passed");
     return g_fail ? 1 : 0;
