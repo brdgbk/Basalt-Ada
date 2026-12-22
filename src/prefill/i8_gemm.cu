@@ -20,6 +20,8 @@
 
 #include "basalt/kernels/i8p.cuh"
 #include "basalt/log.hpp"
+#include "basalt/kernels/turing_ptx.cuh"
+#include "basalt/core/cuda_cc.hpp"
 
 namespace basalt::prefill::i8 {
 namespace {
@@ -104,7 +106,7 @@ struct Cfg {
     static constexpr int ACT = ST * BT * BK, WGT = ST * BR * BK;
     static constexpr int SCALES = (BT + BR) * 4;   // a tile's token scales, then its row scales
     static constexpr int SMEM = ACT + WGT + (2 * ST + 1) * 8 + SCALES;   // the ring's barriers, then `landed`
-    static_assert(WTOK % 16 == 0 && WROW % 8 == 0 && BR <= 256 && BT <= 256 && SMEM <= 99 * 1024);
+    static_assert(WTOK % 16 == 0 && WROW % 8 == 0 && BR <= 256 && BT <= 256 && SMEM <= basalt::core::kSmemOptIn);
 };
 using Big = Cfg<128, 256, 2, 4, 2>;     // NInfer's 128x256x128, warps 2x4, two stages
 using Mid = Cfg<128, 128, 4, 2, 2>;     // 128x128x128, warps 4x2
@@ -116,7 +118,13 @@ __device__ __forceinline__ void ldsm4(unsigned& r0, unsigned& r1, unsigned& r2, 
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n" : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3) : "r"(a));
 }
 __device__ __forceinline__ void mma_s8(int (&c)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0, unsigned b1) {
-    asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+    asm volatile(BASALT_TURING_PTX("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3;\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_0, t75_1}, {%4}, {%8}, {%0, %1};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_2, t75_3}, {%5}, {%8}, {%2, %3};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_0, t75_1}, {%6}, {%9}, {t75_0, t75_1};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_2, t75_3}, {%7}, {%9}, {t75_2, t75_3};\n"
+        "mov.b32 %0, t75_0; mov.b32 %1, t75_1; mov.b32 %2, t75_2; mov.b32 %3, t75_3; }")
                  : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3])
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 }
@@ -139,7 +147,8 @@ __device__ __forceinline__ void tma2d(void* dst, const TmaDesc* map, int k, int 
                  ::"r"(su(dst)), "l"(map), "r"(k), "r"(row), "r"(su(bar)) : "memory");
 }
 __device__ __forceinline__ void cp_async4(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;" ::"r"(su(dst)), "l"(src) : "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.ca.shared.global [%0], [%1], 4;",
+        "{ .reg .b32 t75_0; ld.global.b32 t75_0, [%1]; st.shared.b32 [%0], t75_0; }") ::"r"(su(dst)), "l"(src) : "memory");
 }
 // the barrier's arrival once every cp.async this thread issued has landed
 __device__ __forceinline__ void cp_async_arrive(unsigned long long* b) {

@@ -20,6 +20,8 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include "basalt/kernels/turing_ptx.cuh"
+#include "basalt/core/cuda_cc.hpp"
 
 namespace basalt::kernels {
 namespace {
@@ -154,7 +156,13 @@ __global__ void __launch_bounds__(kRowsPerCta * 32) dense_sk_kernel(const uint8_
 // each block is one m16n8k32 per fragment.  The dot leaves the MMA biased by 1.5 * 2^23 (its accumulator input), so the
 // float it is in is one subtraction away and exact (|dot| <= 32 * 127 * 127 < 2^22).
 __device__ __forceinline__ void mma_s8(int (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+    asm volatile(BASALT_TURING_PTX("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3;\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_0, t75_1}, {%4}, {%8}, {%0, %1};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_2, t75_3}, {%5}, {%8}, {%2, %3};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_0, t75_1}, {%6}, {%9}, {t75_0, t75_1};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_2, t75_3}, {%7}, {%9}, {t75_2, t75_3};\n"
+        "mov.b32 %0, t75_0; mov.b32 %1, t75_1; mov.b32 %2, t75_2; mov.b32 %3, t75_3; }")
                  : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3])
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
@@ -164,14 +172,22 @@ __device__ __forceinline__ void ldsm_x4(uint32_t (&r)[4], const void* p) {
                  : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(a));
 }
 __device__ __forceinline__ void cp16(void* dst, const void* src) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" :: "r"((unsigned) __cvta_generic_to_shared(dst)), "l"(src));
+    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") :: "r"((unsigned) __cvta_generic_to_shared(dst)), "l"(src));
 }
 __device__ __forceinline__ void cp16z(void* dst, const void* src, bool valid) {   // zero-filled when !valid
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
+    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
+        "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
+        "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }")
                  :: "r"((unsigned) __cvta_generic_to_shared(dst)), "l"(src), "r"(valid ? 16 : 0));
 }
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
-template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" :: "n"(N)); }
+__device__ __forceinline__ void cp_commit() { asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+    "\n") ::); }
+template <int N> __device__ __forceinline__ void cp_wait() { asm volatile(BASALT_TURING_PTX("cp.async.wait_group %0;\n",
+    "\n") :: "n"(N)); }
 
 constexpr int kMmaWideFrom = 8;   // windows of more columns take the tensor-core form
 constexpr int kMmaBias = 0x4B400000;   // 1.5 * 2^23 as a float's bits
@@ -339,10 +355,13 @@ __global__ void __launch_bounds__(32 * WM * WN) dense_sk_mma_kernel(const uint8_
     }
 }
 
-template <int CH, int BM, int BN, int WM, int WN, int ST>
+template <int CH, int BM, int BN, int WM, int WN, int ST_>
 void launch_mma(int ncols, const void* w0, float* y0, int n0, const void* w1, float* y1, int n1, const void* x, cudaStream_t s) {
-    constexpr int bytes = ST * (BM * 128 + BN * 4 * kQ81B);
-    static_assert(bytes <= 99 * 1024, "the stages fit a CTA's shared memory");
+    // fewer stages where the card's opt-in holds fewer
+    constexpr int stage = BM * 128 + BN * 4 * kQ81B;
+    constexpr int ST = ST_ * stage <= basalt::core::kSmemOptIn ? ST_ : basalt::core::kSmemOptIn / stage;
+    constexpr int bytes = ST * stage;
+    static_assert(ST >= 2 && bytes <= basalt::core::kSmemOptIn, "the stages fit a CTA's shared memory");
     constexpr int kMaxDevices = 16;   // the attribute belongs to the device's copy of the kernel: once a device
     static std::atomic<bool> done[kMaxDevices];
     int dev = 0;

@@ -13,6 +13,7 @@
 
 #include <cstring>
 #include <type_traits>
+#include "basalt/core/cuda_cc.hpp"
 
 namespace basalt::kernels::fp8_tma {
 
@@ -61,7 +62,7 @@ struct Fp8A8MmaSchedule {
     static_assert(kStages >= 2 && kStages <= 8);
     static_assert(kMinBlocksPerSm >= 1);
     static_assert(kWarps >= 1 && kThreads <= 1024);
-    static_assert(kSharedBytes <= 99 * 1024);
+    static_assert(kSharedBytes <= basalt::core::kSmemOptIn);
     static_assert(kRaster != Fp8MmaRaster::Grouped || kRasterGroupRows > 0);
 };
 
@@ -83,7 +84,7 @@ struct Fp8A8TmaMmaSchedule
     static constexpr int kReductionBlocks = 1;
     static_assert(BlockK == 64 || BlockK == 128);
     static_assert(BlockTokens <= 256 && BlockRows <= 256);
-    static_assert(kThreads <= 1024 && kSharedBytes <= 99 * 1024);
+    static_assert(kThreads <= 1024 && kSharedBytes <= basalt::core::kSmemOptIn);
 };
 
 // Split only an underfilled final wave. Earlier CTAs keep the full K loop and write their final outputs directly.

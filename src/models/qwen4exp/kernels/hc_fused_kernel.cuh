@@ -10,6 +10,7 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 namespace {
@@ -36,7 +37,7 @@ constexpr int CAND_WORDS = 2 * NE + 2 * KT;   // hc_top10's shared memory per wa
 // code takes registers from the other's
 template <int T, bool DBG, bool I8>
 __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_constant__ HcLaunch L) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
 #if __CUDA_ARCH__ < 900
     if constexpr (I8) {
         (void) L;
@@ -206,20 +207,26 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
                 const unsigned n16 = bytes >> 4;
                 const char* src_r = reinterpret_cast<const char*>(a.w_router + (size_t) e0 * N);
                 for (unsigned q = (unsigned) tid; q < n16; q += THREADS) {
-                    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n"
+                    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
+                        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+                        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }")
                                  ::"r"(smem_u32(smem + (q << 4))), "l"(src_r + ((size_t) q << 4)) : "memory");
                 }
                 if (sh) {
                     const char* src_sh = reinterpret_cast<const char*>(a.w_gate_sh);
                     for (unsigned q = (unsigned) tid; q < (unsigned) (N * 2 / 16); q += THREADS) {
-                        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n"
+                        asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
+                            "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+                            "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }")
                                      ::"r"(smem_u32(smem + bytes + (q << 4))), "l"(src_sh + ((size_t) q << 4)) : "memory");
                     }
                 }
-                asm volatile("cp.async.commit_group;\n" ::: "memory");
+                asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+                    "\n") ::: "memory");
             }
             cta_wait(&sy->up.v, (unsigned) it.nu, tid, false);
-            asm volatile("cp.async.wait_group 0;\n" ::: "memory");
+            asm volatile(BASALT_TURING_PTX("cp.async.wait_group 0;\n",
+                "\n") ::: "memory");
             __syncthreads();
 #endif
             stamp<DBG>(dbg, b, 4, tid);

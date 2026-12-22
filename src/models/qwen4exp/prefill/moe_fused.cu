@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <mutex>
 #include "basalt/log.hpp"
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::prefill::fused {
 namespace {
@@ -167,20 +168,31 @@ __global__ void place_kernel(const int32_t* __restrict__ ids, int64_t n, int k, 
 }
 
 // ---- the expert products
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
 __device__ __forceinline__ void cp16(void* dst, const void* src) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
+    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"((unsigned) __cvta_generic_to_shared(dst)),
                  "l"(src));
 }
 __device__ __forceinline__ void cp4(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
+    asm volatile(BASALT_TURING_PTX("cp.async.ca.shared.global [%0], [%1], 4;\n",
+        "{ .reg .b32 t75_0; ld.global.b32 t75_0, [%1]; st.shared.b32 [%0], t75_0; }") ::"r"((unsigned) __cvta_generic_to_shared(dst)),
                  "l"(src));
 }
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
-template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
+__device__ __forceinline__ void cp_commit() { asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+    "\n") ::); }
+template <int N> __device__ __forceinline__ void cp_wait() { asm volatile(BASALT_TURING_PTX("cp.async.wait_group %0;\n",
+    "\n") ::"n"(N)); }
 // d = A (16 x 32 s8, row) * B (32 x 8 s8, col), int32, from zero
 __device__ __forceinline__ void mma_s8(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
+    asm(BASALT_TURING_PTX("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3;\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_0, t75_1}, {%4}, {%8}, {%10, %10};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_2, t75_3}, {%5}, {%8}, {%10, %10};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_0, t75_1}, {%6}, {%9}, {t75_0, t75_1};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_2, t75_3}, {%7}, {%9}, {t75_2, t75_3};\n"
+        "mov.b32 %0, t75_0; mov.b32 %1, t75_1; mov.b32 %2, t75_2; mov.b32 %3, t75_3; }")
         : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(0));
 }
@@ -196,7 +208,7 @@ template <bool GU>
 __global__ void __launch_bounds__(THREADS, 1)
 expert_kernel(const Batch b, const Tables tb, const uint8_t* __restrict__ act, const int32_t* __restrict__ src,
               uint8_t* __restrict__ out, float* __restrict__ dm) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
     constexpr int NKB = GU ? 40 : 10;                 // 64-weight blocks along K
     constexpr int NFB = GU ? 5 : 10;                  // weight-row blocks per tile
     constexpr int CODE_LD = GU ? 640 : 160;           // code bytes per weight row
@@ -370,10 +382,10 @@ const DevInfo& dev_info() {
     cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev);
     cudaDeviceGetAttribute(&d.sms, cudaDevAttrMultiProcessorCount, dev);
     d.cc = 10 * major + minor;
-    if (d.cc < 80) return d;
+    if (d.cc < 75) return d;
     // the device code of this card's arch must have the kernels (a build without a tensor-core target has an empty body)
     cudaFuncAttributes fa{};
-    if (cudaFuncGetAttributes(&fa, expert_kernel<true>) != cudaSuccess || fa.ptxVersion < 80) {
+    if (cudaFuncGetAttributes(&fa, expert_kernel<true>) != cudaSuccess || fa.ptxVersion < 75) {
         cudaGetLastError();
         d.cc = 0;
         return d;
@@ -392,7 +404,7 @@ const DevInfo& dev_info() {
 }  // namespace
 
 bool built() { return true; }
-bool available() { return dev_info().cc >= 80; }
+bool available() { return dev_info().cc >= 75; }
 // The fused prompt kernels run wherever they are available.
 bool enabled() { return available(); }
 bool requested() { return available(); }

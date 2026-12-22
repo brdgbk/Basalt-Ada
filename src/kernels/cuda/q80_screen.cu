@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <algorithm>
 #include <cstdlib>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 namespace {
@@ -314,7 +315,13 @@ __global__ void __launch_bounds__(128) q80_screen_score_cols_kernel(const uint4*
     #pragma unroll
                     for (int mi = 0; mi < 2; ++mi) {
                         int d0 = 0, d1 = 0, d2 = 0, d3 = 0;
-                        asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                        asm volatile(BASALT_TURING_PTX("mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};",
+                            "{ .reg .b32 t75_0, t75_1, t75_2, t75_3;\n"
+                            "mma.sync.aligned.m8n8k16.row.col.s32.u8.s8.s32 {t75_0, t75_1}, {%4}, {%8}, {%0, %1};\n"
+                            "mma.sync.aligned.m8n8k16.row.col.s32.u8.s8.s32 {t75_2, t75_3}, {%5}, {%8}, {%2, %3};\n"
+                            "mma.sync.aligned.m8n8k16.row.col.s32.u8.s8.s32 {t75_0, t75_1}, {%6}, {%9}, {t75_0, t75_1};\n"
+                            "mma.sync.aligned.m8n8k16.row.col.s32.u8.s8.s32 {t75_2, t75_3}, {%7}, {%9}, {t75_2, t75_3};\n"
+                            "mov.b32 %0, t75_0; mov.b32 %1, t75_1; mov.b32 %2, t75_2; mov.b32 %3, t75_3; }")
                                      : "+r"(d0), "+r"(d1), "+r"(d2), "+r"(d3)
                                      : "r"(a[mi][0]), "r"(a[mi][1]), "r"(a[mi][2]), "r"(a[mi][3]), "r"(bw0), "r"(bw1));
                         acc[cg][mi * 2][0][0] += sg[mi][0] * (dd.x * (float) d0 - 1.5f * xx.x);

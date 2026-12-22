@@ -14,6 +14,7 @@
 #include "basalt/ggml/ggml_common.h"
 
 #include <cstdint>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 namespace {
@@ -35,7 +36,7 @@ __host__ __device__ constexpr int pair_sb(int type) {
     if constexpr (LQ) return sb_bytes_lq(type);
     else return sb_bytes(type);
 }
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
 template<int TYPE>
 __device__ __forceinline__ void pair_terms(float (&acc)[4], const uint8_t* rowA, const uint8_t* rowB, int wp, int hb,
                                            int n, int g, int t, const uint8_t* __restrict__ x, int nb32, int nchunk,
@@ -170,15 +171,19 @@ __device__ __forceinline__ void dense_tc_pair_block(int blk, int nblk, uint8_t* 
         uint8_t* dst = slots + (size_t) (i & 1) * slot_bytes;
         const uint8_t* src = m.w + (size_t) lt * 16 * row_bytes;
         for (uint32_t q = (uint32_t) tid; q < n16; q += 256u) {
-            asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n"
+            asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
+                "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+                "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }")
                          ::"r"((uint32_t) __cvta_generic_to_shared(dst + (q << 4))),
                           "l"(src + ((size_t) q << 4)) : "memory");
         }
     };
     if (0 < mine) issue(0);
-    asm volatile("cp.async.commit_group;\n" ::: "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+        "\n") ::: "memory");
     if (1 < mine) issue(1);
-    asm volatile("cp.async.commit_group;\n" ::: "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+        "\n") ::: "memory");
 #endif
     __syncthreads();
     pdl_wait();
@@ -204,7 +209,8 @@ __device__ __forceinline__ void dense_tc_pair_block(int blk, int nblk, uint8_t* 
             } while (!done);
         }
 #else
-        asm volatile("cp.async.wait_group 1;\n" ::: "memory");
+        asm volatile(BASALT_TURING_PTX("cp.async.wait_group 1;\n",
+            "\n") ::: "memory");
         __syncthreads();
 #endif
         const uint8_t* slot = slots + (size_t) (i & 1) * slot_bytes;
@@ -267,7 +273,8 @@ __device__ __forceinline__ void dense_tc_pair_block(int blk, int nblk, uint8_t* 
         }
 #else
         if (i + 2 < mine) issue(i + 2);
-        asm volatile("cp.async.commit_group;\n" ::: "memory");
+        asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+            "\n") ::: "memory");
 #endif
         if (tid < 16 * kMaxCols) {
             const int row = tid / kMaxCols, col = tid % kMaxCols;
@@ -283,7 +290,8 @@ __device__ __forceinline__ void dense_tc_pair_block(int blk, int nblk, uint8_t* 
         if (!DB) __syncthreads();   // the sums are read (DB: the next tile writes the other buffer)
     }
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
-    asm volatile("cp.async.wait_group 0;\n" ::: "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.wait_group 0;\n",
+        "\n") ::: "memory");
 #endif
 }
 #endif
@@ -291,7 +299,7 @@ __device__ __forceinline__ void dense_tc_pair_block(int blk, int nblk, uint8_t* 
 template<bool XR, bool DB, bool LQ>
 __global__ void __launch_bounds__(256) dense_tc_pair_kernel(PairMat m0, PairMat m1, const uint8_t* __restrict__ x,
                                                             int n_in, int ncols) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
     extern __shared__ __align__(128) uint8_t smem[];
     dense_tc_pair_block<XR, DB, LQ>((int) blockIdx.x, (int) gridDim.x, smem, m0, m1, x, n_in, ncols);
 #elif defined(__CUDA_ARCH__)

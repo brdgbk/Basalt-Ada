@@ -15,6 +15,7 @@
 #include "basalt/ggml/ggml_common.h"
 
 #include <cstdint>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 namespace {
@@ -47,18 +48,27 @@ size_t gu_mma_smem(int64_t n_embd) {
            (size_t) kGmCols * (size_t) (9 * (n_embd / 32) + 4) * sizeof(uint32_t);
 }
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
 __device__ __forceinline__ void gm_cp4(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)), "l"(src)
+    asm volatile(BASALT_TURING_PTX("cp.async.ca.shared.global [%0], [%1], 4;\n",
+        "{ .reg .b32 t75_0; ld.global.b32 t75_0, [%1]; st.shared.b32 [%0], t75_0; }") ::"r"((unsigned) __cvta_generic_to_shared(dst)), "l"(src)
                  : "memory");
 }
-__device__ __forceinline__ void gm_commit() { asm volatile("cp.async.commit_group;\n" ::: "memory"); }
+__device__ __forceinline__ void gm_commit() { asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+    "\n") ::: "memory"); }
 template<int N> __device__ __forceinline__ void gm_wait() {
-    asm volatile("cp.async.wait_group %0;\n" ::"n"(N) : "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.wait_group %0;\n",
+        "\n") ::"n"(N) : "memory");
 }
 // d = A (16 x 32 s8, row) * B (32 x 8 s8, col), C = 0: the exact int32 dots
 __device__ __forceinline__ void gm_mma(int (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
+    asm(BASALT_TURING_PTX("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3;\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_0, t75_1}, {%4}, {%8}, {%10, %10};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_2, t75_3}, {%5}, {%8}, {%10, %10};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_0, t75_1}, {%6}, {%9}, {t75_0, t75_1};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_2, t75_3}, {%7}, {%9}, {t75_2, t75_3};\n"
+        "mov.b32 %0, t75_0; mov.b32 %1, t75_1; mov.b32 %2, t75_2; mov.b32 %3, t75_3; }")
         : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(0));
 }
@@ -131,7 +141,7 @@ __global__ void __launch_bounds__(256, 2) native_gu_mma_kernel(const unsigned lo
                                                                const int32_t* __restrict__ ent_tok,
                                                                const block_q8_1* __restrict__ xq, NativeExpertLayout L,
                                                                float* __restrict__ gate, float* __restrict__ up) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
     const int ng = *n_groups;
     if ((int) blockIdx.y >= ng) return;
     extern __shared__ __align__(16) uint8_t s_gm[];
@@ -259,9 +269,11 @@ static_assert(M3Cfg<1>::SLOT % 16 == 0 && M3Cfg<2>::SLOT % 16 == 0 && M3Cfg<1>::
 static_assert(kGmCols * M3Cfg<1>::R * 9 * 4 <= M3Cfg<1>::RING && kGmCols * M3Cfg<2>::R * 9 * 4 <= M3Cfg<2>::RING,
               "the partial sums reuse the ring");
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
 __device__ __forceinline__ void gm_cp16(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
+    asm volatile(BASALT_TURING_PTX("cp.async.ca.shared.global [%0], [%1], 16;\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"((unsigned) __cvta_generic_to_shared(dst)),
                  "l"(src) : "memory");
 }
 // Row `bp` (an IQ3_S block in shared memory, 2-byte aligned), sub-block ib: the signed grid words t and 4 + t (values
@@ -321,7 +333,7 @@ template<int MT>
 __global__ void __launch_bounds__(256, 2) mmvq_iq3s_mma_kernel(const uint8_t* __restrict__ W, size_t rb,
                                                                const block_q8_1* __restrict__ X, float* __restrict__ y,
                                                                int n_in, int n_out, int ncols) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
     using C = M3Cfg<MT>;
     __shared__ __align__(16) uint8_t s_m3[C::SMEM];
     uint32_t* s_grid = (uint32_t*) (s_m3 + C::RING);

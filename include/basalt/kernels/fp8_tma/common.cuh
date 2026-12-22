@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <utility>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels::fp8_tma {
 
@@ -78,14 +79,15 @@ __device__ __forceinline__ unsigned smem_addr(const void* ptr) {
 
 __device__ __forceinline__ std::uint64_t l2_retained_policy() {
     std::uint64_t policy;
-    asm volatile("createpolicy.fractional.L2::evict_last.L2::evict_unchanged.b64 %0, 1.0;" : "=l"(policy));
+    asm volatile(BASALT_TURING_PTX("createpolicy.fractional.L2::evict_last.L2::evict_unchanged.b64 %0, 1.0;",
+        "mov.b64 %0, 0;") : "=l"(policy));
     return policy;
 }
 
 // Storage and launch must select the same static/dynamic representation.
 template <int Bytes>
 __device__ __forceinline__ unsigned char* shared_storage() {
-    static_assert(Bytes > 0 && Bytes <= 99 * 1024);
+    static_assert(Bytes > 0 && Bytes <= basalt::core::kSmemOptIn);
     if constexpr (Bytes > 48 * 1024) {
         extern __shared__ __align__(16) unsigned char fp8_tma_dynamic_storage[];
         return fp8_tma_dynamic_storage;
@@ -109,8 +111,40 @@ __device__ __forceinline__ void ldmatrix_x4(unsigned& r0, unsigned& r1, unsigned
 
 __device__ __forceinline__ void mma_bf16(float& c0, float& c1, float& c2, float& c3, unsigned a0, unsigned a1,
                                          unsigned a2, unsigned a3, unsigned b0, unsigned b1) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
-                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+    asm volatile(BASALT_TURING_PTX("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n",
+        "{ .reg .b32 t75_0; .reg .b32 t75_1, t75_2; .reg .f32 t75_3, t75_4; .reg .b16 t75_5, t75_6;\n"
+        "shl.b32 t75_1, %4, 16; and.b32 t75_2, %4, 0xFFFF0000; mov.b32 t75_3, t75_1;\n"
+        "min.f32 t75_3, t75_3, 0f477FE000; max.f32 t75_3, t75_3, 0fC77FE000; mov.b32 t75_4, t75_2;\n"
+        "min.f32 t75_4, t75_4, 0f477FE000; max.f32 t75_4, t75_4, 0fC77FE000; cvt.rn.f16.f32 t75_5, t75_3;\n"
+        "cvt.rn.f16.f32 t75_6, t75_4; mov.b32 t75_0, {t75_5, t75_6}; .reg .b32 t75_7; .reg .b32 t75_8, t75_9;\n"
+        ".reg .f32 t75_10, t75_11; .reg .b16 t75_12, t75_13; shl.b32 t75_8, %5, 16;\n"
+        "and.b32 t75_9, %5, 0xFFFF0000; mov.b32 t75_10, t75_8; min.f32 t75_10, t75_10, 0f477FE000;\n"
+        "max.f32 t75_10, t75_10, 0fC77FE000; mov.b32 t75_11, t75_9; min.f32 t75_11, t75_11, 0f477FE000;\n"
+        "max.f32 t75_11, t75_11, 0fC77FE000; cvt.rn.f16.f32 t75_12, t75_10; cvt.rn.f16.f32 t75_13, t75_11;\n"
+        "mov.b32 t75_7, {t75_12, t75_13}; .reg .b32 t75_14; .reg .b32 t75_15, t75_16; .reg .f32 t75_17, t75_18;\n"
+        ".reg .b16 t75_19, t75_20; shl.b32 t75_15, %6, 16; and.b32 t75_16, %6, 0xFFFF0000;\n"
+        "mov.b32 t75_17, t75_15; min.f32 t75_17, t75_17, 0f477FE000; max.f32 t75_17, t75_17, 0fC77FE000;\n"
+        "mov.b32 t75_18, t75_16; min.f32 t75_18, t75_18, 0f477FE000; max.f32 t75_18, t75_18, 0fC77FE000;\n"
+        "cvt.rn.f16.f32 t75_19, t75_17; cvt.rn.f16.f32 t75_20, t75_18; mov.b32 t75_14, {t75_19, t75_20};\n"
+        ".reg .b32 t75_21; .reg .b32 t75_22, t75_23; .reg .f32 t75_24, t75_25; .reg .b16 t75_26, t75_27;\n"
+        "shl.b32 t75_22, %7, 16; and.b32 t75_23, %7, 0xFFFF0000; mov.b32 t75_24, t75_22;\n"
+        "min.f32 t75_24, t75_24, 0f477FE000; max.f32 t75_24, t75_24, 0fC77FE000; mov.b32 t75_25, t75_23;\n"
+        "min.f32 t75_25, t75_25, 0f477FE000; max.f32 t75_25, t75_25, 0fC77FE000; cvt.rn.f16.f32 t75_26, t75_24;\n"
+        "cvt.rn.f16.f32 t75_27, t75_25; mov.b32 t75_21, {t75_26, t75_27}; .reg .b32 t75_28;\n"
+        ".reg .b32 t75_29, t75_30; .reg .f32 t75_31, t75_32; .reg .b16 t75_33, t75_34; shl.b32 t75_29, %8, 16;\n"
+        "and.b32 t75_30, %8, 0xFFFF0000; mov.b32 t75_31, t75_29; min.f32 t75_31, t75_31, 0f477FE000;\n"
+        "max.f32 t75_31, t75_31, 0fC77FE000; mov.b32 t75_32, t75_30; min.f32 t75_32, t75_32, 0f477FE000;\n"
+        "max.f32 t75_32, t75_32, 0fC77FE000; cvt.rn.f16.f32 t75_33, t75_31; cvt.rn.f16.f32 t75_34, t75_32;\n"
+        "mov.b32 t75_28, {t75_33, t75_34}; .reg .b32 t75_35; .reg .b32 t75_36, t75_37; .reg .f32 t75_38, t75_39;\n"
+        ".reg .b16 t75_40, t75_41; shl.b32 t75_36, %9, 16; and.b32 t75_37, %9, 0xFFFF0000;\n"
+        "mov.b32 t75_38, t75_36; min.f32 t75_38, t75_38, 0f477FE000; max.f32 t75_38, t75_38, 0fC77FE000;\n"
+        "mov.b32 t75_39, t75_37; min.f32 t75_39, t75_39, 0f477FE000; max.f32 t75_39, t75_39, 0fC77FE000;\n"
+        "cvt.rn.f16.f32 t75_40, t75_38; cvt.rn.f16.f32 t75_41, t75_39; mov.b32 t75_35, {t75_40, t75_41};\n"
+        ".reg .f32 t75_42, t75_43, t75_44, t75_45;\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {t75_42, t75_43, t75_44, t75_45}, {t75_0, t75_7}, {t75_28}, {%0, %1, %2, %3};\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {t75_14, t75_21}, {t75_35}, {t75_42, t75_43, t75_44, t75_45};\n"
+        "}")
                  : "+f"(c0), "+f"(c1), "+f"(c2), "+f"(c3)
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 }
@@ -131,9 +165,52 @@ __device__ __forceinline__ void mma_fp8_e4m3(float& c0, float& c1, float& c2, fl
                  : "+f"(c0), "+f"(c1), "+f"(c2), "+f"(c3)
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1), "r"(kUnitScale8), "h"(kScaleBlockId),
                    "h"(kScaleThreadId), "r"(kUnitScale8), "h"(kScaleBlockId), "h"(kScaleThreadId));
-#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
-    asm volatile("mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 "
-                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
+    asm volatile(BASALT_TURING_PTX("mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n",
+        "{ .reg .b32 t75_0; mov.b32 t75_0, 0x5C005C00; .reg .b32 t75_1, t75_2, t75_3;\n"
+        "prmt.b32 t75_3, %4, 0, 0x4140; .reg .b32 t75_4, t75_5; and.b32 t75_4, t75_3, 0x007F007F;\n"
+        "shl.b32 t75_4, t75_4, 7; and.b32 t75_5, t75_3, 0x00800080; shl.b32 t75_5, t75_5, 8;\n"
+        "or.b32 t75_4, t75_4, t75_5; mul.rn.f16x2 t75_1, t75_4, t75_0; .reg .b32 t75_6;\n"
+        "prmt.b32 t75_6, %4, 0, 0x4342; .reg .b32 t75_7, t75_8; and.b32 t75_7, t75_6, 0x007F007F;\n"
+        "shl.b32 t75_7, t75_7, 7; and.b32 t75_8, t75_6, 0x00800080; shl.b32 t75_8, t75_8, 8;\n"
+        "or.b32 t75_7, t75_7, t75_8; mul.rn.f16x2 t75_2, t75_7, t75_0; .reg .b32 t75_9, t75_10, t75_11;\n"
+        "prmt.b32 t75_11, %5, 0, 0x4140; .reg .b32 t75_12, t75_13; and.b32 t75_12, t75_11, 0x007F007F;\n"
+        "shl.b32 t75_12, t75_12, 7; and.b32 t75_13, t75_11, 0x00800080; shl.b32 t75_13, t75_13, 8;\n"
+        "or.b32 t75_12, t75_12, t75_13; mul.rn.f16x2 t75_9, t75_12, t75_0; .reg .b32 t75_14;\n"
+        "prmt.b32 t75_14, %5, 0, 0x4342; .reg .b32 t75_15, t75_16; and.b32 t75_15, t75_14, 0x007F007F;\n"
+        "shl.b32 t75_15, t75_15, 7; and.b32 t75_16, t75_14, 0x00800080; shl.b32 t75_16, t75_16, 8;\n"
+        "or.b32 t75_15, t75_15, t75_16; mul.rn.f16x2 t75_10, t75_15, t75_0; .reg .b32 t75_17, t75_18, t75_19;\n"
+        "prmt.b32 t75_19, %6, 0, 0x4140; .reg .b32 t75_20, t75_21; and.b32 t75_20, t75_19, 0x007F007F;\n"
+        "shl.b32 t75_20, t75_20, 7; and.b32 t75_21, t75_19, 0x00800080; shl.b32 t75_21, t75_21, 8;\n"
+        "or.b32 t75_20, t75_20, t75_21; mul.rn.f16x2 t75_17, t75_20, t75_0; .reg .b32 t75_22;\n"
+        "prmt.b32 t75_22, %6, 0, 0x4342; .reg .b32 t75_23, t75_24; and.b32 t75_23, t75_22, 0x007F007F;\n"
+        "shl.b32 t75_23, t75_23, 7; and.b32 t75_24, t75_22, 0x00800080; shl.b32 t75_24, t75_24, 8;\n"
+        "or.b32 t75_23, t75_23, t75_24; mul.rn.f16x2 t75_18, t75_23, t75_0; .reg .b32 t75_25, t75_26, t75_27;\n"
+        "prmt.b32 t75_27, %7, 0, 0x4140; .reg .b32 t75_28, t75_29; and.b32 t75_28, t75_27, 0x007F007F;\n"
+        "shl.b32 t75_28, t75_28, 7; and.b32 t75_29, t75_27, 0x00800080; shl.b32 t75_29, t75_29, 8;\n"
+        "or.b32 t75_28, t75_28, t75_29; mul.rn.f16x2 t75_25, t75_28, t75_0; .reg .b32 t75_30;\n"
+        "prmt.b32 t75_30, %7, 0, 0x4342; .reg .b32 t75_31, t75_32; and.b32 t75_31, t75_30, 0x007F007F;\n"
+        "shl.b32 t75_31, t75_31, 7; and.b32 t75_32, t75_30, 0x00800080; shl.b32 t75_32, t75_32, 8;\n"
+        "or.b32 t75_31, t75_31, t75_32; mul.rn.f16x2 t75_26, t75_31, t75_0; .reg .b32 t75_33, t75_34, t75_35;\n"
+        "prmt.b32 t75_35, %8, 0, 0x4140; .reg .b32 t75_36, t75_37; and.b32 t75_36, t75_35, 0x007F007F;\n"
+        "shl.b32 t75_36, t75_36, 7; and.b32 t75_37, t75_35, 0x00800080; shl.b32 t75_37, t75_37, 8;\n"
+        "or.b32 t75_36, t75_36, t75_37; mul.rn.f16x2 t75_33, t75_36, t75_0; .reg .b32 t75_38;\n"
+        "prmt.b32 t75_38, %8, 0, 0x4342; .reg .b32 t75_39, t75_40; and.b32 t75_39, t75_38, 0x007F007F;\n"
+        "shl.b32 t75_39, t75_39, 7; and.b32 t75_40, t75_38, 0x00800080; shl.b32 t75_40, t75_40, 8;\n"
+        "or.b32 t75_39, t75_39, t75_40; mul.rn.f16x2 t75_34, t75_39, t75_0; .reg .b32 t75_41, t75_42, t75_43;\n"
+        "prmt.b32 t75_43, %9, 0, 0x4140; .reg .b32 t75_44, t75_45; and.b32 t75_44, t75_43, 0x007F007F;\n"
+        "shl.b32 t75_44, t75_44, 7; and.b32 t75_45, t75_43, 0x00800080; shl.b32 t75_45, t75_45, 8;\n"
+        "or.b32 t75_44, t75_44, t75_45; mul.rn.f16x2 t75_41, t75_44, t75_0; .reg .b32 t75_46;\n"
+        "prmt.b32 t75_46, %9, 0, 0x4342; .reg .b32 t75_47, t75_48; and.b32 t75_47, t75_46, 0x007F007F;\n"
+        "shl.b32 t75_47, t75_47, 7; and.b32 t75_48, t75_46, 0x00800080; shl.b32 t75_48, t75_48, 8;\n"
+        "or.b32 t75_47, t75_47, t75_48; mul.rn.f16x2 t75_42, t75_47, t75_0;\n"
+        ".reg .f32 t75_49, t75_50, t75_51, t75_52;\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {t75_49, t75_50, t75_51, t75_52}, {t75_1, t75_9}, {t75_33}, {%0, %1, %2, %3};\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {t75_49, t75_50, t75_51, t75_52}, {t75_2, t75_10}, {t75_34}, {t75_49, t75_50, t75_51, t75_52};\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {t75_49, t75_50, t75_51, t75_52}, {t75_17, t75_25}, {t75_41}, {t75_49, t75_50, t75_51, t75_52};\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {t75_18, t75_26}, {t75_42}, {t75_49, t75_50, t75_51, t75_52};\n"
+        "}")
                  : "+f"(c0), "+f"(c1), "+f"(c2), "+f"(c3)
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 #else
@@ -149,11 +226,17 @@ __device__ __forceinline__ void cp_async(void* smem_dst, const void* gmem_src) {
     static_assert(Bytes == 4 || Bytes == 8 || Bytes == 16, "cp_async supports 4, 8, or 16 bytes");
     if constexpr (Policy == Cache::cg) {
         static_assert(Bytes == 16, "cp.async.cg requires a 16-byte copy");
-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" : : "r"(smem_addr(smem_dst)), "l"(gmem_src));
+        asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
+            "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+            "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") : : "r"(smem_addr(smem_dst)), "l"(gmem_src));
     } else {
+#if BASALT_TURING
+        basalt_turing_cp<Bytes>(smem_addr(smem_dst), gmem_src);
+#else
         asm volatile("cp.async.ca.shared.global [%0], [%1], %2;\n"
                      :
                      : "r"(smem_addr(smem_dst)), "l"(gmem_src), "n"(Bytes));
+#endif
     }
 }
 
@@ -162,22 +245,32 @@ __device__ __forceinline__ void cp_async_zfill(void* smem_dst, const void* gmem_
     static_assert(Bytes == 4 || Bytes == 8 || Bytes == 16, "cp_async_zfill supports 4, 8, or 16 bytes");
     if constexpr (Policy == Cache::cg) {
         static_assert(Bytes == 16, "cp.async.cg requires a 16-byte copy");
-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
+        asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;\n",
+            "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
+            "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
+            "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+            "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }")
                      :
                      : "r"(smem_addr(smem_dst)), "l"(gmem_src), "r"(src_bytes));
     } else {
+#if BASALT_TURING
+        basalt_turing_cp<Bytes>(smem_addr(smem_dst), gmem_src, src_bytes);
+#else
         asm volatile("cp.async.ca.shared.global [%0], [%1], %2, %3;\n"
                      :
                      : "r"(smem_addr(smem_dst)), "l"(gmem_src), "n"(Bytes), "r"(src_bytes));
+#endif
     }
 }
 
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n"); }
+__device__ __forceinline__ void cp_commit() { asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+    "\n")); }
 
 template <int Groups>
 __device__ __forceinline__ void cp_wait() {
     static_assert(Groups >= 0 && Groups <= 7, "cp_wait group count must fit the PTX immediate");
-    asm volatile("cp.async.wait_group %0;\n" : : "n"(Groups));
+    asm volatile(BASALT_TURING_PTX("cp.async.wait_group %0;\n",
+        "\n") : : "n"(Groups));
 }
 
 __device__ __forceinline__ void cta_mbarrier_init(std::uint64_t* barrier, std::uint32_t arrivals) {
@@ -342,7 +435,13 @@ __device__ __forceinline__ unsigned fp8_e4m3x2_to_bf16x2_bits(unsigned packed) {
 #if (__CUDACC_VER_MAJOR__ > 13 || (__CUDACC_VER_MAJOR__ == 13 && __CUDACC_VER_MINOR__ >= 2)) && \
     defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
     unsigned result;
-    asm("cvt.rn.bf16x2.e4m3x2 %0, %1;" : "=r"(result) : "h"(static_cast<std::uint16_t>(packed)));
+    asm(BASALT_TURING_PTX("cvt.rn.bf16x2.e4m3x2 %0, %1;",
+        "{ .reg .b32 t75_0; cvt.u32.u16 t75_0, %1; .reg .b32 t75_1; prmt.b32 t75_0, t75_0, 0, 0x4140;\n"
+        ".reg .b32 t75_2; mov.b32 t75_2, 0x5C005C00; .reg .b32 t75_3, t75_4; and.b32 t75_3, t75_0, 0x007F007F;\n"
+        "shl.b32 t75_3, t75_3, 7; and.b32 t75_4, t75_0, 0x00800080; shl.b32 t75_4, t75_4, 8;\n"
+        "or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2; .reg .b16 t75_5, t75_6;\n"
+        ".reg .f32 t75_7, t75_8; mov.b32 {t75_5, t75_6}, t75_1; cvt.f32.f16 t75_7, t75_5;\n"
+        "cvt.f32.f16 t75_8, t75_6; prmt.b32 %0, t75_7, t75_8, 0x7632; }") : "=r"(result) : "h"(static_cast<std::uint16_t>(packed)));
     return result;
 #else
     __nv_fp8x2_e4m3 fp8;
@@ -415,7 +514,7 @@ __device__ __forceinline__ void wait_for_dependencies() {
 // AlwaysDynamic is for kernels that declare extern shared storage at every size.
 template <int Bytes, auto Kernel, bool AlwaysDynamic = false>
 int prepare_shared() {
-    static_assert(Bytes >= 0 && Bytes <= 99 * 1024);
+    static_assert(Bytes >= 0 && Bytes <= 99 * 1024);   // the layout's bound; the opt-in below fails on a card with less
     if constexpr (Bytes > 48 * 1024 || (AlwaysDynamic && Bytes > 0)) {
         // The attribute belongs to the device's module copy of the kernel: set it once per device.
         constexpr int kMaxDevices = 16;

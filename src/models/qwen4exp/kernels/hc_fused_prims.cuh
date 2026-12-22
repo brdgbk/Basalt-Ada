@@ -10,6 +10,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 namespace {
@@ -339,17 +340,22 @@ __device__ bool cn_issue(const HcFusedArgs& a, int d, int tid, char* smem, uint6
         const char* src_q = reinterpret_cast<const char*>(w.q + (size_t) (4 * warp + r) * D + w.hs * CN_W);
         char* dst_q = smem + (4 * warp + r) * CN_W;
         for (int c = lane; c < CN_W / 16; c += 32) {
-            asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n"
+            asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
+                "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+                "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }")
                          ::"r"(smem_u32(dst_q + c * 16)), "l"(src_q + c * 16) : "memory");
         }
         if (lane < CN_SB / 16) {
             const char* src_s = reinterpret_cast<const char*>(w.s + (size_t) (4 * warp + r) * (D / G8) + w.hs * (CN_W / G8));
             char* dst_s = smem + CN_WB + warp * CN_SWT + r * CN_SB;
-            asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n"
+            asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
+                "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+                "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }")
                          ::"r"(smem_u32(dst_s + lane * 16)), "l"(src_s + lane * 16) : "memory");
         }
     }
-    asm volatile("cp.async.commit_group;\n" ::: "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+        "\n") ::: "memory");
 #endif
     return true;
 }
@@ -452,7 +458,8 @@ __device__ void cn_dot(const CnRows& w, int tid, const char* smem, uint64_t* bar
     mbar_wait(&bars[warp], ph);
 #else
     (void) bars; (void) ph;
-    asm volatile("cp.async.wait_group 0;\n" ::: "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.wait_group 0;\n",
+        "\n") ::: "memory");
     __syncwarp();
 #endif
     const int soff = CN_WB + warp * CN_SWT;

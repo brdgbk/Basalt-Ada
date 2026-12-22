@@ -39,6 +39,7 @@
 #include "dense_tc_ring.cuh"
 #include "dense_tc_pair.cuh"
 #include "dense_tc_wide.cuh"
+#include "basalt/core/cuda_cc.hpp"
 
 namespace basalt::kernels {
 namespace {
@@ -113,7 +114,7 @@ void launch_tile(const void* w, const void* x, float* y, int n_in, int n_out, in
     static std::atomic<bool> attr[64];
     const int dev = opt_in_device("dense_tc_tile");
     if (!attr[dev].load(std::memory_order_acquire)) {
-        opt_in_check(cudaFuncSetAttribute(dense_tc_tile_kernel<TYPE>, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024), "dense_tc_tile");
+        opt_in_check(cudaFuncSetAttribute(dense_tc_tile_kernel<TYPE>, cudaFuncAttributeMaxDynamicSharedMemorySize, basalt::core::kSmemOptIn), "dense_tc_tile");
         attr[dev].store(true, std::memory_order_release);
     }
     int occ = 0;
@@ -130,7 +131,7 @@ void launch_tile(const void* w, const void* x, float* y, int n_in, int n_out, in
 template<int TYPE>
 bool one_ok(const void* w, int n_in, int n_out) {
     return ((uintptr_t) w & 15) == 0 && (n_in / 256) * Fmt<TYPE>::SB % 16 == 0 &&
-           (n_out + 15) / 16 <= basalt::core::plan_sms() && one_smem_bytes<TYPE, 24>(n_in) <= 99 * 1024;
+           (n_out + 15) / 16 <= basalt::core::plan_sms() && one_smem_bytes<TYPE, 24>(n_in) <= basalt::core::kSmemOptIn;
 }
 
 template<int TYPE, int NW>
@@ -138,7 +139,7 @@ void launch_one(const void* w, const void* x, float* y, int n_in, int n_out, int
     static std::atomic<bool> attr[64];
     const int dev = opt_in_device("dense_tc_one");
     if (!attr[dev].load(std::memory_order_acquire)) {
-        opt_in_check(cudaFuncSetAttribute(dense_tc_one_kernel<TYPE, NW>, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024), "dense_tc_one");
+        opt_in_check(cudaFuncSetAttribute(dense_tc_one_kernel<TYPE, NW>, cudaFuncAttributeMaxDynamicSharedMemorySize, basalt::core::kSmemOptIn), "dense_tc_one");
         attr[dev].store(true, std::memory_order_release);
     }
     // the tiles split by rows over the blocks the SMs hold at once: fewer bytes a block, so the copies land sooner.
@@ -185,12 +186,12 @@ void launch(const void* w, const void* x, float* y, int n_in, int n_out, int nco
 // it alone
 template<int Q, int TREE, int NW>
 void launch_wide_nb(PairMat m0, PairMat m1, const void* x, int n_in, int ncols, cudaStream_t s) {
-    const int tb = 16 * (n_in + 16), pb = 0, nslot = 128 + 2 * tb <= 99 * 1024 ? 2 : 1;
+    const int tb = 16 * (n_in + 16), pb = 0, nslot = 128 + 2 * tb <= basalt::core::kSmemOptIn ? 2 : 1;
     const int smem = 128 + pb + nslot * tb;
     static std::atomic<bool> attr[64];
     const int dev = opt_in_device("dense_tc_wide");
     if (!attr[dev].load(std::memory_order_acquire)) {
-        opt_in_check(cudaFuncSetAttribute(dense_tc_wide_nb_kernel<Q, TREE, NW>, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024),
+        opt_in_check(cudaFuncSetAttribute(dense_tc_wide_nb_kernel<Q, TREE, NW>, cudaFuncAttributeMaxDynamicSharedMemorySize, basalt::core::kSmemOptIn),
                      "dense_tc_wide");
         attr[dev].store(true, std::memory_order_release);
     }
@@ -204,12 +205,12 @@ void launch_wide_nb(PairMat m0, PairMat m1, const void* x, int n_in, int ncols, 
 }
 template<int Q, int TREE, int NW>
 void launch_wide(PairMat m0, PairMat m1, const void* x, int n_in, int ncols, cudaStream_t s) {
-    const int tb = 16 * (n_in + 16), pb = NW * Q * 512, nslot = 2 * (128 + pb + tb + 1024) <= 100 * 1024 ? 1 : 128 + pb + 2 * tb <= 99 * 1024 ? 2 : 1;
+    const int tb = 16 * (n_in + 16), pb = NW * Q * 512, nslot = 2 * (128 + pb + tb + 1024) <= basalt::core::kSmemPerSm ? 1 : 128 + pb + 2 * tb <= basalt::core::kSmemOptIn ? 2 : 1;
     const int smem = 128 + pb + nslot * tb;
     static std::atomic<bool> attr[64];
     const int dev = opt_in_device("dense_tc_wide");
     if (!attr[dev].load(std::memory_order_acquire)) {
-        opt_in_check(cudaFuncSetAttribute(dense_tc_wide_kernel<Q, TREE, NW>, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024),
+        opt_in_check(cudaFuncSetAttribute(dense_tc_wide_kernel<Q, TREE, NW>, cudaFuncAttributeMaxDynamicSharedMemorySize, basalt::core::kSmemOptIn),
                      "dense_tc_wide");
         attr[dev].store(true, std::memory_order_release);
     }
@@ -223,11 +224,11 @@ void launch_wide(PairMat m0, PairMat m1, const void* x, int n_in, int ncols, cud
 }
 // whether two blocks (the partial sums' bytes pb, a weight tile) fit in a SM's shared memory: the narrower block then
 // overlaps one block's barriers with the other's work
-bool two_ctas(int pb, int n_in) { return 2 * (128 + pb + 16 * (n_in + 16) + 1024) <= 100 * 1024; }
+bool two_ctas(int pb, int n_in) { return 2 * (128 + pb + 16 * (n_in + 16) + 1024) <= basalt::core::kSmemPerSm; }
 // the int8-row form takes the wide launch past kMaxCols columns where its tile fits in shared memory
 bool wide_ok(int type, const void* w, const void* x, int n_in) {
 #if BASALT_CUDA_CC >= 90
-    return type == kNativeI8Row && n_in % 512 == 0 && 128 + 24 * 1024 + 16 * (n_in + 16) <= 99 * 1024 && ((uintptr_t) w & 15) == 0 &&
+    return type == kNativeI8Row && n_in % 512 == 0 && 128 + 24 * 1024 + 16 * (n_in + 16) <= basalt::core::kSmemOptIn && ((uintptr_t) w & 15) == 0 &&
            ((uintptr_t) x & 3) == 0;
 #else
     (void) type; (void) w; (void) x; (void) n_in;
@@ -335,13 +336,13 @@ void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_
 }
 
 bool dense_tc_pair_supported(int t0, int t1, int n_in) noexcept {
-#if BASALT_CUDA_CC >= 80
+#if BASALT_CUDA_CC >= 75
     auto ok = [&](int t) {
         return t == 12 || t == 13 || t == 14 || t == 21 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row;
     };
     if (!ok(t0) || !ok(t1) || n_in <= 0 || n_in % 512 != 0) return false;
     const int tb = 16 * (n_in / 256) * std::max(sb_bytes_lq(t0), sb_bytes_lq(t1));
-    return 128 + 8 * 16 * kMaxCols * 4 + 2048 + 2 * tb <= 99 * 1024;
+    return 128 + 8 * 16 * kMaxCols * 4 + 2048 + 2 * tb <= basalt::core::kSmemOptIn;
 #else
     (void) t0; (void) t1; (void) n_in;
     return false;
@@ -366,7 +367,7 @@ static void dense_tc_pair_tile(int t0, const void* w0, float* y0, int n_out0, in
             dense_tc_pair_kernel<true, true, false>, dense_tc_pair_kernel<false, false, true>,
             dense_tc_pair_kernel<true, false, true>, dense_tc_pair_kernel<true, true, true>};
         for (auto k : pair_kernels)
-            opt_in_check(cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024),
+            opt_in_check(cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, basalt::core::kSmemOptIn),
                          "dense_tc_pair");
         attr[dev].store(true, std::memory_order_release);
     }
@@ -379,7 +380,7 @@ static void dense_tc_pair_tile(int t0, const void* w0, float* y0, int n_out0, in
                    : (xr ? dense_tc_pair_kernel<true, false, false> : dense_tc_pair_kernel<false, false, false>);
     int occ = 0;
     cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, kern, 256, smem);
-    if (xr && (g_pair & 4) && occ == 1 && smem + 4096 <= 99 * 1024) {
+    if (xr && (g_pair & 4) && occ == 1 && smem + 4096 <= basalt::core::kSmemOptIn) {
         kern = lq ? dense_tc_pair_kernel<true, true, true> : dense_tc_pair_kernel<true, true, false>;
         smem += 4096;
     }

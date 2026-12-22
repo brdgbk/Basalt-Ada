@@ -27,7 +27,7 @@ constexpr int V2_NR = 128;                                  // routed rows per i
 constexpr int V2_CSTR = 144;                                // bytes per routed row of a chunk: 128 codes + 16
 constexpr int V2_PF = 2;                                    // raw units into L2 ahead
 static_assert(V2_THREADS == V2_WR, "a thread per weight row for the L2 prefetches");
-constexpr int V2_SMEM_MAX = 99 * 1024;                      // dynamic shared memory a block may opt into
+constexpr int V2_SMEM_MAX = 99 * 1024;   // the layout's bound: a card with a smaller opt-in keeps the native kernels
 // gate/up: d_w's factor on the super-block's d
 __host__ __device__ constexpr float v2_dsf(int t) {
     return t == T_IQ3_XXS ? 0.25f : (t == T_IQ3_S || t == T_IQ4_XS || t == T_Q4_K || t == T_Q8_0) ? 1.0f : 0.125f;
@@ -71,7 +71,7 @@ template <int WT, bool GU>
 __global__ void __launch_bounds__(V2_THREADS, 1)
 v2_kernel(const Batch b, const NativeGeom geo, const Tables tb, const uint8_t* __restrict__ act,
           const int32_t* __restrict__ src, uint8_t* __restrict__ out, float* __restrict__ dm, int* __restrict__ ctr) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
     using C = V2<WT, GU>;
     extern __shared__ __align__(16) uint8_t smem[];
     int* srow = (int*) (smem + C::OFF_SROW);                   // the activation row of each routed row

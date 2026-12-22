@@ -1,3 +1,4 @@
+#include "basalt/kernels/turing_ptx.cuh"
 namespace mkc {
 
 // the model's widths: MID_N the hidden size, MID_HV the GDN value heads (16 key heads of 128); MID_TUNED keeps the
@@ -131,7 +132,8 @@ __device__ __forceinline__ void bulk_w2s(void* dst, const void* src, unsigned by
     bulk_g2s(dst, src, bytes, bar);
 #else
     uint64_t pol;
-    asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(pol));
+    asm volatile(BASALT_TURING_PTX("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;",
+        "mov.b64 %0, 0;") : "=l"(pol));
     asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes.L2::cache_hint [%0], [%1], %2, [%3], %4;"
                  ::"r"(smem_u32(dst)), "l"(src), "r"(bytes), "r"(smem_u32(bar)), "l"(pol) : "memory");
 #endif

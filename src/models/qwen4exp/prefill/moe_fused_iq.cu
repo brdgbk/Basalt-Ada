@@ -83,7 +83,7 @@ DevInfo g_dev[32];
 
 template <int T, bool GU, int WW, int TU = T> bool setup_ww(int& occ) {
     cudaFuncAttributes fa{};
-    if (cudaFuncGetAttributes(&fa, native_kernel<T, GU, WW, TU>) != cudaSuccess || fa.ptxVersion < 80) return false;
+    if (cudaFuncGetAttributes(&fa, native_kernel<T, GU, WW, TU>) != cudaSuccess || fa.ptxVersion < 75) return false;
     if (cudaFuncSetAttribute(native_kernel<T, GU, WW, TU>, cudaFuncAttributeMaxDynamicSharedMemorySize,
                              (int) smem_bytes(T, WW, TU)) != cudaSuccess)
         return false;
@@ -99,7 +99,7 @@ template <int T, bool GU, int TU = T> bool setup_one(int& occ) {
 }
 template <int WT, bool GU> bool setup_v2(int& occ) {
     cudaFuncAttributes fa{};
-    if (cudaFuncGetAttributes(&fa, v2_kernel<WT, GU>) != cudaSuccess || fa.ptxVersion < 80) return false;
+    if (cudaFuncGetAttributes(&fa, v2_kernel<WT, GU>) != cudaSuccess || fa.ptxVersion < 75) return false;
     if (cudaFuncSetAttribute(v2_kernel<WT, GU>, cudaFuncAttributeMaxDynamicSharedMemorySize, V2<WT, GU>::SMEM) !=
         cudaSuccess)
         return false;
@@ -121,7 +121,7 @@ const DevInfo& dev_info() {
     int major = 0;
     cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
     cudaDeviceGetAttribute(&d.sms, cudaDevAttrMultiProcessorCount, dev);
-    if (major < 8) return d;
+    if (major < 7) return d;
     int occ = 1 << 20;
     d.ok = setup_one<T_IQ2_XXS, true>(occ) && setup_one<T_IQ2_XS, true>(occ) && setup_one<T_IQ2_S, true>(occ) &&
            setup_one<T_IQ3_XXS, true>(occ) && setup_one<T_IQ3_S, true>(occ) && setup_one<T_IQ4_XS, true>(occ) &&

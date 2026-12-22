@@ -9,6 +9,7 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::prefill::fp4 {
 namespace {
@@ -56,13 +57,19 @@ __device__ __forceinline__ void mma_fp4(float* c, const unsigned* a, unsigned b0
 #endif
 
 __device__ __forceinline__ void cp_async8(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 8;\n" ::"r"(smem_addr(dst)), "l"(src));
+    asm volatile(BASALT_TURING_PTX("cp.async.ca.shared.global [%0], [%1], 8;\n",
+        "{ .reg .b32 t75_0, t75_1; ld.global.v2.b32 {t75_0, t75_1}, [%1]; st.shared.v2.b32 [%0], {t75_0, t75_1};\n"
+        "}") ::"r"(smem_addr(dst)), "l"(src));
 }
 __device__ __forceinline__ void cp_async16(void* dst, const void* src) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(smem_addr(dst)), "l"(src));
+    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"(smem_addr(dst)), "l"(src));
 }
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
-template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
+__device__ __forceinline__ void cp_commit() { asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+    "\n") ::); }
+template <int N> __device__ __forceinline__ void cp_wait() { asm volatile(BASALT_TURING_PTX("cp.async.wait_group %0;\n",
+    "\n") ::"n"(N)); }
 
 // the byte of a 64-byte tile row holding logical byte lb of row rr: the four 16-byte chunks rotate with the row so
 // that eight rows of an ldmatrix read different banks

@@ -2,6 +2,7 @@
 #include "vision_kernels.cuh"
 
 #include <cstdint>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::vision {
 
@@ -116,7 +117,11 @@ __global__ void qkv_epilogue_k(const float* g, const float* bias, const float* r
 }
 
 __device__ __forceinline__ void mma16816(float* c, const uint32_t* a, uint32_t b0, uint32_t b1) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+    asm volatile(BASALT_TURING_PTX("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n",
+        "{ .reg .f32 t75_0, t75_1, t75_2, t75_3;\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {t75_0, t75_1, t75_2, t75_3}, {%4, %5}, {%8}, {%0, %1, %2, %3};\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%6, %7}, {%9}, {t75_0, t75_1, t75_2, t75_3};\n"
+        "}")
                  : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }

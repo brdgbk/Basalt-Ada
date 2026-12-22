@@ -9,22 +9,27 @@
 
 #include <cstdint>
 #include <type_traits>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 namespace {
 
 __device__ __forceinline__ void mxfp4_cp_async_ca_16(void* smem_ptr, const void* glob_ptr) {
     const unsigned smem_addr = static_cast<unsigned>(__cvta_generic_to_shared(smem_ptr));
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\n" ::"r"(smem_addr), "l"(glob_ptr));
+    asm volatile(BASALT_TURING_PTX("cp.async.ca.shared.global [%0], [%1], 16;\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"(smem_addr), "l"(glob_ptr));
 }
 
 __device__ __forceinline__ void mxfp4_cp_async_commit() {
-    asm volatile("cp.async.commit_group;\n" ::: "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+        "\n") ::: "memory");
 }
 
 template<int N>
 __device__ __forceinline__ void mxfp4_cp_async_wait() {
-    asm volatile("cp.async.wait_group %0;\n" ::"n"(N) : "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.wait_group %0;\n",
+        "\n") ::"n"(N) : "memory");
 }
 
 struct Mxfp4Q8Half {

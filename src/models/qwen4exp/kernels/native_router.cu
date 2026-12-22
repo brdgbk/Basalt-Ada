@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 namespace {

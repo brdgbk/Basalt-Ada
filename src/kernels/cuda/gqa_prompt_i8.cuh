@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 namespace {
@@ -316,7 +317,8 @@ __global__ void __launch_bounds__(W * 32, 1) prompt_i8_kernel(const IO* __restri
             if (tid < I8BC) cp8(ks_s + key * G4, kv_head((const uint16_t*) c8.ks, c8.cs, cell, n_kv, kvh, G4), ok);
             else cp8(vs_s + key * G4, kv_head((const uint16_t*) c8.vs, c8.cs, cell, n_kv, kvh, G4), ok);
         }
-        asm volatile("cp.async.commit_group;\n" ::: "memory");
+        asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+            "\n") ::: "memory");
     };
 
     const int a_mat = lane >> 3, a_rin = lane & 7;
@@ -340,7 +342,8 @@ __global__ void __launch_bounds__(W * 32, 1) prompt_i8_kernel(const IO* __restri
     if (kb_begin < kb_end) issue_tile(kb_begin);
 #pragma unroll 1
     for (int kb = kb_begin; kb < kb_end; ++kb) {
-        asm volatile("cp.async.wait_group 0;\n" ::: "memory");
+        asm volatile(BASALT_TURING_PTX("cp.async.wait_group 0;\n",
+            "\n") ::: "memory");
         __syncthreads();   // tile kb is in, and every warp is done with the other stage
         if (kb + 1 < kb_end) issue_tile(kb + 1);
         const int k0 = kb * I8BC;

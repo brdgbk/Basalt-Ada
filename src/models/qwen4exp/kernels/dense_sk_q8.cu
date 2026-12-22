@@ -16,6 +16,8 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include "basalt/kernels/turing_ptx.cuh"
+#include "basalt/core/cuda_cc.hpp"
 
 namespace basalt::kernels {
 namespace {
@@ -29,10 +31,16 @@ constexpr int kMmaBias = 0x4B400000;
 
 enum Q8Tree { kTreeTile = 0, kTreeOne = 1, kTreeS1 = 2, kTreeS2 = 3 };
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
 __device__ __forceinline__ void mma_s8(int (&c)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0,
                                        uint32_t b1) {
-    asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+    asm volatile(BASALT_TURING_PTX("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3;\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_0, t75_1}, {%4}, {%8}, {%0, %1};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_2, t75_3}, {%5}, {%8}, {%2, %3};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_0, t75_1}, {%6}, {%9}, {t75_0, t75_1};\n"
+        "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_2, t75_3}, {%7}, {%9}, {t75_2, t75_3};\n"
+        "mov.b32 %0, t75_0; mov.b32 %1, t75_1; mov.b32 %2, t75_2; mov.b32 %3, t75_3; }")
                  : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3])
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 }
@@ -42,11 +50,17 @@ __device__ __forceinline__ uint32_t ld32_b2(const uint8_t* p) {
     return (uint32_t) q[0] | ((uint32_t) q[1] << 16);
 }
 __device__ __forceinline__ void cp16z(void* dst, const void* src, bool valid) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
+    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
+        "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
+        "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }")
                  :: "r"((unsigned) __cvta_generic_to_shared(dst)), "l"(src), "r"(valid ? 16 : 0));
 }
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
-template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" :: "n"(N)); }
+__device__ __forceinline__ void cp_commit() { asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+    "\n") ::); }
+template <int N> __device__ __forceinline__ void cp_wait() { asm volatile(BASALT_TURING_PTX("cp.async.wait_group %0;\n",
+    "\n") :: "n"(N)); }
 
 // Step mapping from linear step i in [0, 2 * nchunk) to (c, sbi) for each dense_tc layout tree.
 // For tile (Q=2) and one (Q=6): outer sbi = 0..1, middle q = 0..min(Q,nchunk)-1, inner c = q, q+Q, ...
@@ -99,7 +113,7 @@ __global__ void __launch_bounds__(32 * WM * WN)
 dense_sk_q8_mma_kernel(const uint8_t* __restrict__ w0, float* __restrict__ y0, int n0,
                        const uint8_t* __restrict__ w1, float* __restrict__ y1, int n1,
                        const uint8_t* __restrict__ x, int n_in, int ncols) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
     constexpr int NT = 32 * WM * WN;
     constexpr int TM = BM / WM, TN = BN / WN, MI = TM / 16, NI = TN / 8;
     constexpr int Q = TREE == kTreeOne ? 6 : (TREE == kTreeS1 ? 1 : 2);
@@ -324,11 +338,14 @@ dense_sk_q8_mma_kernel(const uint8_t* __restrict__ w0, float* __restrict__ y0, i
 #endif
 }
 
-template <int TREE, int BM, int BN, int WM, int WN, int ST>
+template <int TREE, int BM, int BN, int WM, int WN, int ST_>
 void launch_q8_mma(const void* w0, float* y0, int n0, const void* w1, float* y1, int n1, const void* x, int n_in,
                    int ncols, cudaStream_t s) {
-    constexpr int bytes = ST * (BM * kSbA + BN * kSbBStride);
-    static_assert(bytes <= 99 * 1024, "stages fit CTA shared memory");
+    // fewer stages where the card's opt-in holds fewer
+    constexpr int stage = BM * kSbA + BN * kSbBStride;
+    constexpr int ST = ST_ * stage <= basalt::core::kSmemOptIn ? ST_ : basalt::core::kSmemOptIn / stage;
+    constexpr int bytes = ST * stage;
+    static_assert(ST >= 2 && bytes <= basalt::core::kSmemOptIn, "stages fit CTA shared memory");
     constexpr int kMaxDevices = 16;
     static std::atomic<bool> done[kMaxDevices];
     int dev = 0;
@@ -350,7 +367,9 @@ void dispatch_q8_tree(const void* w0, float* y0, int n0, const void* w1, float* 
                       int ncols, cudaStream_t s) {
     const int rows = n0 + (w1 != nullptr ? n1 : 0);
     if (rows >= 4096) {
-        if (ncols > 32) launch_q8_mma<TREE, 64, 64, 4, 2, 2>(w0, y0, n0, w1, y1, n1, x, n_in, ncols, s);
+        // the 64 x 64 tile's two stages need more than a 64 KB opt-in
+        constexpr bool wide = 2 * (64 * kSbA + 64 * kSbBStride) <= basalt::core::kSmemOptIn;
+        if (wide && ncols > 32) launch_q8_mma<TREE, 64, wide ? 64 : 32, 4, wide ? 2 : 1, 2>(w0, y0, n0, w1, y1, n1, x, n_in, ncols, s);
         else launch_q8_mma<TREE, 64, 32, 4, 1, 3>(w0, y0, n0, w1, y1, n1, x, n_in, ncols, s);
     } else if (ncols <= 32) {
         launch_q8_mma<TREE, 16, 32, 1, 2, 3>(w0, y0, n0, w1, y1, n1, x, n_in, ncols, s);

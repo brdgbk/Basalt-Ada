@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 namespace {

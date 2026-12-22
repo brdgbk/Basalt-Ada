@@ -101,7 +101,7 @@ bool gu_mma_usable(const NativeExpertLayout& L) {
         const bool q1 = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess;
         const bool q2 = q1 && cudaFuncGetAttributes(&fa, native_gu_mma_kernel) == cudaSuccess;
         if (!q1 || !q2) (void) cudaGetLastError();
-        v = q2 && major >= 8 && fa.ptxVersion >= 80 ? 1 : 2;
+        v = q2 && major >= 7 && fa.ptxVersion >= 75 ? 1 : 2;
         ok[dev].store(v, std::memory_order_release);
     }
     return v == 1;
@@ -127,7 +127,7 @@ int mmvq_mma_sms() {
                        cudaFuncGetAttributes(&f1, mmvq_iq3s_mma_kernel<1>) == cudaSuccess &&
                        cudaFuncGetAttributes(&f2, mmvq_iq3s_mma_kernel<2>) == cudaSuccess;
         if (!q) (void) cudaGetLastError();
-        v = q && major >= 8 && f1.ptxVersion >= 80 && f2.ptxVersion >= 80 && sms > 0
+        v = q && major >= 7 && f1.ptxVersion >= 75 && f2.ptxVersion >= 75 && sms > 0
                 ? sms : -1;
         known[dev].store(v, std::memory_order_release);
     }

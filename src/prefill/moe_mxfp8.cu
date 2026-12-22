@@ -11,6 +11,7 @@
 #include <cstdlib>
 
 #include "basalt/log.hpp"
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::prefill::mxfp8 {
 namespace {
@@ -49,20 +50,25 @@ void ck(const char* what) {
 
 size_t scale_off(int64_t rows, int64_t cols) { return ((size_t) rows * (size_t) cols + 15) & ~(size_t) 15; }
 
-#if BASALT_CUDA_CC >= 89
+#if BASALT_CUDA_CC >= 75
 __device__ __forceinline__ unsigned smem_addr(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
 __device__ __forceinline__ void ldsm4(unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3, unsigned addr) {
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
                  : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3) : "r"(addr));
 }
 __device__ __forceinline__ void cp_async4(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"(smem_addr(dst)), "l"(src));
+    asm volatile(BASALT_TURING_PTX("cp.async.ca.shared.global [%0], [%1], 4;\n",
+        "{ .reg .b32 t75_0; ld.global.b32 t75_0, [%1]; st.shared.b32 [%0], t75_0; }") ::"r"(smem_addr(dst)), "l"(src));
 }
 __device__ __forceinline__ void cp_async16(void* dst, const void* src) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(smem_addr(dst)), "l"(src));
+    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"(smem_addr(dst)), "l"(src));
 }
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
-template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
+__device__ __forceinline__ void cp_commit() { asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+    "\n") ::); }
+template <int N> __device__ __forceinline__ void cp_wait() { asm volatile(BASALT_TURING_PTX("cp.async.wait_group %0;\n",
+    "\n") ::"n"(N)); }
 __device__ __forceinline__ int swa(int rr, int lb) { return rr * kBK + (lb ^ ((rr & 7) << 4)); }
 
 #if BASALT_CUDA_CC >= 100
@@ -471,7 +477,7 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
 #pragma unroll
                     for (int mt = 0; mt < 4; ++mt) {
                         float d[4] = {};
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
                         if constexpr (W4) kernels::mxmma::mma_e4m3_f32(d, af[mt], b0, b1);
                         else kernels::mma_e4m3(d, af[mt], b0, b1);
 #endif
@@ -808,6 +814,6 @@ void run(const Product& p, void* stream) {
     basalt::log::error("basalt", "prefill mxfp8 requires sm_120+ block-scaled MMA");
     std::exit(1);
 }
-#endif  // BASALT_CUDA_CC >= 89
+#endif  // BASALT_CUDA_CC >= 75
 
 }  // namespace basalt::prefill::mxfp8

@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 namespace {
@@ -20,7 +21,9 @@ namespace {
 __device__ __forceinline__ void cp_async_cg_16(void* smem_ptr, const void* glob_ptr) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     const unsigned smem_addr = (unsigned) __cvta_generic_to_shared(smem_ptr);
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" :: "r"(smem_addr), "l"(glob_ptr));
+    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") :: "r"(smem_addr), "l"(glob_ptr));
 #else
     *(uint4*) smem_ptr = __ldg((const uint4*) glob_ptr);
 #endif
@@ -28,14 +31,16 @@ __device__ __forceinline__ void cp_async_cg_16(void* smem_ptr, const void* glob_
 
 __device__ __forceinline__ void cp_async_commit() {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    asm volatile("cp.async.commit_group;\n" ::: "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+        "\n") ::: "memory");
 #endif
 }
 
 template<int N_WAIT>
 __device__ __forceinline__ void cp_async_wait() {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    asm volatile("cp.async.wait_group %0;\n" :: "n"(N_WAIT) : "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.wait_group %0;\n",
+        "\n") :: "n"(N_WAIT) : "memory");
 #endif
 }
 

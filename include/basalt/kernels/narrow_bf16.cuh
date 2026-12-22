@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cuda_runtime.h>
+#include "basalt/kernels/turing_ptx.cuh"
 
 #if defined(__CUDACC_VER_MAJOR__) && \
     (__CUDACC_VER_MAJOR__ > 13 || (__CUDACC_VER_MAJOR__ == 13 && __CUDACC_VER_MINOR__ >= 2)) && \
@@ -22,14 +23,19 @@ namespace basalt::kernels {
 /// f16x2 as bf16x2, for values bf16 holds exactly (each half through f32)
 __device__ __forceinline__ unsigned f16x2_bf16x2(unsigned f) {
     unsigned h;
-    asm("{\n"
+    asm(BASALT_TURING_PTX("{\n"
         ".reg .f16 l, u;\n"
         ".reg .f32 a, b;\n"
         "mov.b32 {l, u}, %1;\n"
         "cvt.f32.f16 a, l;\n"
         "cvt.f32.f16 b, u;\n"
         "cvt.rn.bf16x2.f32 %0, b, a;\n"
-        "}\n"
+        "}\n",
+        "{ .reg .f16 l, u; .reg .f32 a, b; mov.b32 {l, u}, %1; cvt.f32.f16 a, l; cvt.f32.f16 b, u;\n"
+        "{ .reg .b32 t75_0, t75_1; mov.b32 t75_0, a; shr.u32 t75_1, t75_0, 16; and.b32 t75_1, t75_1, 1;\n"
+        "add.u32 t75_1, t75_1, 0x7FFF; add.u32 t75_0, t75_0, t75_1; .reg .b32 t75_2, t75_3; mov.b32 t75_2, b;\n"
+        "shr.u32 t75_3, t75_2, 16; and.b32 t75_3, t75_3, 1; add.u32 t75_3, t75_3, 0x7FFF;\n"
+        "add.u32 t75_2, t75_2, t75_3; prmt.b32 %0, t75_0, t75_2, 0x7632; }}")
         : "=r"(h)
         : "r"(f));
     return h;
@@ -39,7 +45,11 @@ __device__ __forceinline__ unsigned f16x2_bf16x2(unsigned f) {
 __device__ __forceinline__ unsigned e4m3x2_bf16x2_via_f16(unsigned x) {
     unsigned f;
     const unsigned short v = (unsigned short) x;
-    asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(f) : "h"(v));
+    asm(BASALT_TURING_PTX("cvt.rn.f16x2.e4m3x2 %0, %1;",
+        "{ .reg .b32 t75_0; cvt.u32.u16 t75_0, %1; .reg .b32 t75_1; prmt.b32 t75_0, t75_0, 0, 0x4140;\n"
+        ".reg .b32 t75_2; mov.b32 t75_2, 0x5C005C00; .reg .b32 t75_3, t75_4; and.b32 t75_3, t75_0, 0x007F007F;\n"
+        "shl.b32 t75_3, t75_3, 7; and.b32 t75_4, t75_0, 0x00800080; shl.b32 t75_4, t75_4, 8;\n"
+        "or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2; mov.b32 %0, t75_1; }") : "=r"(f) : "h"(v));
     return f16x2_bf16x2(f);
 }
 
@@ -79,7 +89,13 @@ __device__ __forceinline__ unsigned e4m3x2_bf16x2(unsigned x) {
 #if BASALT_CVT_BF16X2_NARROW
     unsigned h;
     const unsigned short v = (unsigned short) x;
-    asm("cvt.rn.bf16x2.e4m3x2 %0, %1;" : "=r"(h) : "h"(v));
+    asm(BASALT_TURING_PTX("cvt.rn.bf16x2.e4m3x2 %0, %1;",
+        "{ .reg .b32 t75_0; cvt.u32.u16 t75_0, %1; .reg .b32 t75_1; prmt.b32 t75_0, t75_0, 0, 0x4140;\n"
+        ".reg .b32 t75_2; mov.b32 t75_2, 0x5C005C00; .reg .b32 t75_3, t75_4; and.b32 t75_3, t75_0, 0x007F007F;\n"
+        "shl.b32 t75_3, t75_3, 7; and.b32 t75_4, t75_0, 0x00800080; shl.b32 t75_4, t75_4, 8;\n"
+        "or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2; .reg .b16 t75_5, t75_6;\n"
+        ".reg .f32 t75_7, t75_8; mov.b32 {t75_5, t75_6}, t75_1; cvt.f32.f16 t75_7, t75_5;\n"
+        "cvt.f32.f16 t75_8, t75_6; prmt.b32 %0, t75_7, t75_8, 0x7632; }") : "=r"(h) : "h"(v));
     return h;
 #else
     return e4m3x2_bf16x2_via_f16(x);
@@ -98,7 +114,11 @@ __device__ __forceinline__ unsigned bf16x2_mul(unsigned a, unsigned b) {
     const float fb0 = __uint_as_float((b & 0xffffu) << 16);
     const float fb1 = __uint_as_float(b & 0xffff0000u);
     unsigned d;
-    asm("cvt.rn.bf16x2.f32 %0, %1, %2;" : "=r"(d) : "f"(fa1 * fb1), "f"(fa0 * fb0));
+    asm(BASALT_TURING_PTX("cvt.rn.bf16x2.f32 %0, %1, %2;",
+        "{ .reg .b32 t75_0, t75_1; mov.b32 t75_0, %2; shr.u32 t75_1, t75_0, 16; and.b32 t75_1, t75_1, 1;\n"
+        "add.u32 t75_1, t75_1, 0x7FFF; add.u32 t75_0, t75_0, t75_1; .reg .b32 t75_2, t75_3; mov.b32 t75_2, %1;\n"
+        "shr.u32 t75_3, t75_2, 16; and.b32 t75_3, t75_3, 1; add.u32 t75_3, t75_3, 0x7FFF;\n"
+        "add.u32 t75_2, t75_2, t75_3; prmt.b32 %0, t75_0, t75_2, 0x7632; }") : "=r"(d) : "f"(fa1 * fb1), "f"(fa0 * fb0));
     return d;
 #endif
 }

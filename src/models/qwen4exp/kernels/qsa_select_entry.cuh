@@ -104,7 +104,7 @@ bool tc_device_ok() {
         }
         cc_major[dev].store(major, std::memory_order_release);
     }
-    if (major < 8) return false;
+    if (major < 7) return false;
     static std::atomic<bool> attr[64];
     if (!attr[dev].load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lk(opt_in_mutex());

@@ -34,6 +34,7 @@ using namespace basalt::kernels;
 #define mkc MID_NS
 #include "attn_chain_kernel.cuh"
 #include "basalt/log.hpp"
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 bool tmap_2d(CUtensorMap* m, const void* base, CUtensorMapDataType ty, uint64_t cols, uint64_t rows, uint64_t stride, uint32_t box_c, uint32_t box_r);
@@ -42,9 +43,11 @@ bool tmap_2d(CUtensorMap* m, const void* base, CUtensorMapDataType ty, uint64_t 
 namespace mkc {
 
 __device__ __forceinline__ void ldgsts4(void* dst, const void* src) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;" ::"r"(smem_u32(dst)), "l"(src) : "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.ca.shared.global [%0], [%1], 4;",
+        "{ .reg .b32 t75_0; ld.global.b32 t75_0, [%1]; st.shared.b32 [%0], t75_0; }") ::"r"(smem_u32(dst)), "l"(src) : "memory");
 }
-__device__ __forceinline__ void ldgsts_wait() { asm volatile("cp.async.wait_all;" ::: "memory"); }
+__device__ __forceinline__ void ldgsts_wait() { asm volatile(BASALT_TURING_PTX("cp.async.wait_all;",
+    "") ::: "memory"); }
 // the int8-row scale of `row`, past the n_out rows of row_bytes codes
 __device__ __forceinline__ const float* i8row_scale(const uint8_t* w, int n_out, size_t row_bytes, int row) {
     return reinterpret_cast<const float*>(w + (size_t) n_out * row_bytes) + row;

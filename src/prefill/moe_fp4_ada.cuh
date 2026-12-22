@@ -4,6 +4,7 @@
 #include "basalt/core/progress.hpp"
 #include "basalt/log.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::prefill::fp4 {
 namespace {
@@ -23,7 +24,11 @@ constexpr int kAdaBStage = kAdaBR * kAdaBRowStride;       // 8192 B
 constexpr int kAdaSmem = kAdaNS * (kAdaAStage + kAdaBStage);  // 49152 B
 
 __device__ __forceinline__ void mma16816(float* c, const unsigned* a, uint32_t b0, uint32_t b1) {
-    asm("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+    asm(BASALT_TURING_PTX("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n",
+        "{ .reg .f32 t75_0, t75_1, t75_2, t75_3;\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {t75_0, t75_1, t75_2, t75_3}, {%4, %5}, {%8}, {%0, %1, %2, %3};\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%6, %7}, {%9}, {t75_0, t75_1, t75_2, t75_3};\n"
+        "}")
         : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
@@ -37,8 +42,17 @@ __device__ __forceinline__ uint32_t e2m1_f16_bits(uint32_t q) {
 
 __device__ __forceinline__ uint32_t ue4m3_f16x2(uint32_t x) {
     uint32_t d;
-    asm("{ .reg .b32 r, z; .reg .b16 t; prmt.b32 r, %1, 0, 0x4400; cvt.u16.u32 t, r; cvt.rn.f16x2.e4m3x2 %0, t;"
-        " and.b32 %0, %0, 0x7FFF7FFF; mov.b32 z, 0; max.f16x2 %0, %0, z; }" : "=r"(d) : "r"(x));
+    asm(BASALT_TURING_PTX("{ .reg .b32 r, z; .reg .b16 t; prmt.b32 r, %1, 0, 0x4400; cvt.u16.u32 t, r; cvt.rn.f16x2.e4m3x2 %0, t;"
+        " and.b32 %0, %0, 0x7FFF7FFF; mov.b32 z, 0; max.f16x2 %0, %0, z; }",
+        "{ .reg .b32 r, z; .reg .b16 t; prmt.b32 r, %1, 0, 0x4400; cvt.u16.u32 t, r; { .reg .b32 t75_0;\n"
+        "cvt.u32.u16 t75_0, t; .reg .b32 t75_1; prmt.b32 t75_0, t75_0, 0, 0x4140; .reg .b32 t75_2;\n"
+        "mov.b32 t75_2, 0x5C005C00; .reg .b32 t75_3, t75_4; and.b32 t75_3, t75_0, 0x007F007F;\n"
+        "shl.b32 t75_3, t75_3, 7; and.b32 t75_4, t75_0, 0x00800080; shl.b32 t75_4, t75_4, 8;\n"
+        "or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2; mov.b32 %0, t75_1;\n"
+        "} and.b32 %0, %0, 0x7FFF7FFF; mov.b32 z, 0; { .reg .b16 t75_0, t75_1, t75_2, t75_3, t75_4, t75_5;\n"
+        ".reg .pred t75_6, t75_7; mov.b32 {t75_0, t75_1}, %0; mov.b32 {t75_2, t75_3}, z;\n"
+        "setp.gt.f16 t75_6, t75_0, t75_2; setp.gt.f16 t75_7, t75_1, t75_3; selp.b16 t75_4, t75_0, t75_2, t75_6;\n"
+        "selp.b16 t75_5, t75_1, t75_3, t75_7; mov.b32 %0, {t75_4, t75_5}; }}") : "=r"(d) : "r"(x));
     return d;
 }
 

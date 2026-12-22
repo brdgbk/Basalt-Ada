@@ -13,6 +13,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 namespace {
@@ -176,7 +177,9 @@ __device__ void hc_up_cp(const HcFusedArgs& a, UpSlice sl, int tid, char* smem, 
         char* dst = smem + k * UPCM_CH + slot * 16;
         if (dd < sl.nc) {
             const char* src = reinterpret_cast<const char*>(a.q_up + ((size_t) c * N + (sl.c0 + dd)) * LR + k * 16);
-            asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n"
+            asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
+                "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+                "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }")
                          ::"r"(smem_u32(dst)), "l"(src) : "memory");
         } else {
             *reinterpret_cast<int4*>(dst) = make_int4(0, 0, 0, 0);
@@ -192,13 +195,16 @@ __device__ void hc_up_cp(const HcFusedArgs& a, UpSlice sl, int tid, char* smem, 
         char* dst = reinterpret_cast<char*>(sc + slot * SU8) + chunk16 * 16;
         if (dd < sl.nc) {
             const char* src = reinterpret_cast<const char*>(a.s_up + ((size_t) c * N + (sl.c0 + dd)) * SU8) + chunk16 * 16;
-            asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n"
+            asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
+                "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+                "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }")
                          ::"r"(smem_u32(dst)), "l"(src) : "memory");
         } else {
             *reinterpret_cast<int4*>(dst) = make_int4(0, 0, 0, 0);
         }
     }
-    asm volatile("cp.async.commit_group;\n" ::: "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+        "\n") ::: "memory");
 }
 
 // Before the down items are done: R' for the slice and R' * w_norm.
@@ -232,7 +238,11 @@ __device__ void hc_up_rout(const HcFusedArgs& a, UpSlice sl, int tid, char* smem
 // (2 t4 + 8, 2 t4 + 9), so a token's lo loads as one float4 per half.  lo is split into f16 hi + lo parts; each
 // group's sums are scaled by their row's scale into the fp32 total.
 __device__ __forceinline__ void mma_f16(float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+    asm(BASALT_TURING_PTX("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};",
+        "{ .reg .f32 t75_0, t75_1, t75_2, t75_3;\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {t75_0, t75_1, t75_2, t75_3}, {%4, %5}, {%8}, {%0, %1, %2, %3};\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%6, %7}, {%9}, {t75_0, t75_1, t75_2, t75_3};\n"
+        "}")
         : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
@@ -259,7 +269,8 @@ __device__ void hc_up_main_mma8(const HcFusedArgs& a, UpSlice sl, int tid, char*
     mbar_wait(wbar, wph);   // the slice's 8-bit rows
 #else
     (void) wbar; (void) wph;
-    asm volatile("cp.async.wait_group 0;\n" ::: "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.wait_group 0;\n",
+        "\n") ::: "memory");
 #endif
     __syncthreads();
     float rsr[2][HC];
@@ -301,7 +312,13 @@ __device__ void hc_up_main_mma8(const HcFusedArgs& a, UpSlice sl, int tid, char*
             const uint32_t b0 = g < T ? *reinterpret_cast<const uint32_t*>(xb.qs + 4 * t4) : 0u;
             const uint32_t b1 = g < T ? *reinterpret_cast<const uint32_t*>(xb.qs + 16 + 4 * t4) : 0u;
             int d[4];
-            asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};"
+            asm(BASALT_TURING_PTX("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};",
+                "{ .reg .b32 t75_0, t75_1, t75_2, t75_3;\n"
+                "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_0, t75_1}, {%4}, {%8}, {%10, %10};\n"
+                "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_2, t75_3}, {%5}, {%8}, {%10, %10};\n"
+                "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_0, t75_1}, {%6}, {%9}, {t75_0, t75_1};\n"
+                "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {t75_2, t75_3}, {%7}, {%9}, {t75_2, t75_3};\n"
+                "mov.b32 %0, t75_0; mov.b32 %1, t75_1; mov.b32 %2, t75_2; mov.b32 %3, t75_3; }")
                 : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
                 : "r"(q[0]), "r"(q[1]), "r"(q[2]), "r"(q[3]), "r"(b0), "r"(b1), "r"(0));
 #pragma unroll

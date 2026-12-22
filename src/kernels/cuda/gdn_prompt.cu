@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include "basalt/log.hpp"
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 namespace {
@@ -61,7 +62,11 @@ __device__ __forceinline__ float ex2(float x) {
 }
 __device__ __forceinline__ uint32_t pack_bf16x2(float lo, float hi) {
     uint32_t out;
-    asm("cvt.rn.bf16x2.f32 %0, %1, %2;\n" : "=r"(out) : "r"(__float_as_uint(hi)), "r"(__float_as_uint(lo)));
+    asm(BASALT_TURING_PTX("cvt.rn.bf16x2.f32 %0, %1, %2;\n",
+        "{ .reg .b32 t75_0, t75_1; mov.b32 t75_0, %2; shr.u32 t75_1, t75_0, 16; and.b32 t75_1, t75_1, 1;\n"
+        "add.u32 t75_1, t75_1, 0x7FFF; add.u32 t75_0, t75_0, t75_1; .reg .b32 t75_2, t75_3; mov.b32 t75_2, %1;\n"
+        "shr.u32 t75_3, t75_2, 16; and.b32 t75_3, t75_3, 1; add.u32 t75_3, t75_3, 0x7FFF;\n"
+        "add.u32 t75_2, t75_2, t75_3; prmt.b32 %0, t75_0, t75_2, 0x7632; }") : "=r"(out) : "r"(__float_as_uint(hi)), "r"(__float_as_uint(lo)));
     return out;
 }
 __device__ __forceinline__ void ldsm_x2(unsigned& r0, unsigned& r1, unsigned a) {
@@ -77,20 +82,69 @@ __device__ __forceinline__ void ldsm_x4_t(unsigned& r0, unsigned& r1, unsigned& 
 }
 __device__ __forceinline__ void mma_bf16(float (&c)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
                                          unsigned b1) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
-                 "{%0,%1,%2,%3};\n"
+    asm volatile(BASALT_TURING_PTX("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
+                 "{%0,%1,%2,%3};\n",
+        "{ .reg .b32 t75_0; .reg .b32 t75_1, t75_2; .reg .f32 t75_3, t75_4; .reg .b16 t75_5, t75_6;\n"
+        "shl.b32 t75_1, %4, 16; and.b32 t75_2, %4, 0xFFFF0000; mov.b32 t75_3, t75_1;\n"
+        "min.f32 t75_3, t75_3, 0f477FE000; max.f32 t75_3, t75_3, 0fC77FE000; mov.b32 t75_4, t75_2;\n"
+        "min.f32 t75_4, t75_4, 0f477FE000; max.f32 t75_4, t75_4, 0fC77FE000; cvt.rn.f16.f32 t75_5, t75_3;\n"
+        "cvt.rn.f16.f32 t75_6, t75_4; mov.b32 t75_0, {t75_5, t75_6}; .reg .b32 t75_7; .reg .b32 t75_8, t75_9;\n"
+        ".reg .f32 t75_10, t75_11; .reg .b16 t75_12, t75_13; shl.b32 t75_8, %5, 16;\n"
+        "and.b32 t75_9, %5, 0xFFFF0000; mov.b32 t75_10, t75_8; min.f32 t75_10, t75_10, 0f477FE000;\n"
+        "max.f32 t75_10, t75_10, 0fC77FE000; mov.b32 t75_11, t75_9; min.f32 t75_11, t75_11, 0f477FE000;\n"
+        "max.f32 t75_11, t75_11, 0fC77FE000; cvt.rn.f16.f32 t75_12, t75_10; cvt.rn.f16.f32 t75_13, t75_11;\n"
+        "mov.b32 t75_7, {t75_12, t75_13}; .reg .b32 t75_14; .reg .b32 t75_15, t75_16; .reg .f32 t75_17, t75_18;\n"
+        ".reg .b16 t75_19, t75_20; shl.b32 t75_15, %6, 16; and.b32 t75_16, %6, 0xFFFF0000;\n"
+        "mov.b32 t75_17, t75_15; min.f32 t75_17, t75_17, 0f477FE000; max.f32 t75_17, t75_17, 0fC77FE000;\n"
+        "mov.b32 t75_18, t75_16; min.f32 t75_18, t75_18, 0f477FE000; max.f32 t75_18, t75_18, 0fC77FE000;\n"
+        "cvt.rn.f16.f32 t75_19, t75_17; cvt.rn.f16.f32 t75_20, t75_18; mov.b32 t75_14, {t75_19, t75_20};\n"
+        ".reg .b32 t75_21; .reg .b32 t75_22, t75_23; .reg .f32 t75_24, t75_25; .reg .b16 t75_26, t75_27;\n"
+        "shl.b32 t75_22, %7, 16; and.b32 t75_23, %7, 0xFFFF0000; mov.b32 t75_24, t75_22;\n"
+        "min.f32 t75_24, t75_24, 0f477FE000; max.f32 t75_24, t75_24, 0fC77FE000; mov.b32 t75_25, t75_23;\n"
+        "min.f32 t75_25, t75_25, 0f477FE000; max.f32 t75_25, t75_25, 0fC77FE000; cvt.rn.f16.f32 t75_26, t75_24;\n"
+        "cvt.rn.f16.f32 t75_27, t75_25; mov.b32 t75_21, {t75_26, t75_27}; .reg .b32 t75_28;\n"
+        ".reg .b32 t75_29, t75_30; .reg .f32 t75_31, t75_32; .reg .b16 t75_33, t75_34; shl.b32 t75_29, %8, 16;\n"
+        "and.b32 t75_30, %8, 0xFFFF0000; mov.b32 t75_31, t75_29; min.f32 t75_31, t75_31, 0f477FE000;\n"
+        "max.f32 t75_31, t75_31, 0fC77FE000; mov.b32 t75_32, t75_30; min.f32 t75_32, t75_32, 0f477FE000;\n"
+        "max.f32 t75_32, t75_32, 0fC77FE000; cvt.rn.f16.f32 t75_33, t75_31; cvt.rn.f16.f32 t75_34, t75_32;\n"
+        "mov.b32 t75_28, {t75_33, t75_34}; .reg .b32 t75_35; .reg .b32 t75_36, t75_37; .reg .f32 t75_38, t75_39;\n"
+        ".reg .b16 t75_40, t75_41; shl.b32 t75_36, %9, 16; and.b32 t75_37, %9, 0xFFFF0000;\n"
+        "mov.b32 t75_38, t75_36; min.f32 t75_38, t75_38, 0f477FE000; max.f32 t75_38, t75_38, 0fC77FE000;\n"
+        "mov.b32 t75_39, t75_37; min.f32 t75_39, t75_39, 0f477FE000; max.f32 t75_39, t75_39, 0fC77FE000;\n"
+        "cvt.rn.f16.f32 t75_40, t75_38; cvt.rn.f16.f32 t75_41, t75_39; mov.b32 t75_35, {t75_40, t75_41};\n"
+        ".reg .f32 t75_42, t75_43, t75_44, t75_45;\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {t75_42, t75_43, t75_44, t75_45}, {t75_0, t75_7}, {t75_28}, {%0, %1, %2, %3};\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {t75_14, t75_21}, {t75_35}, {t75_42, t75_43, t75_44, t75_45};\n"
+        "}")
                  : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 }
 __device__ __forceinline__ void mma_tf32(float (&c)[4], unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned b0,
                                          unsigned b1) {
-    asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
-                 "{%0,%1,%2,%3};\n"
+    asm volatile(BASALT_TURING_PTX("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
+                 "{%0,%1,%2,%3};\n",
+        "{ .reg .b32 t75_0; .reg .f32 t75_1, t75_2; .reg .b16 t75_3, t75_4; mov.b32 t75_1, %4;\n"
+        "min.f32 t75_1, t75_1, 0f477FE000; max.f32 t75_1, t75_1, 0fC77FE000; mov.b32 t75_2, %6;\n"
+        "min.f32 t75_2, t75_2, 0f477FE000; max.f32 t75_2, t75_2, 0fC77FE000; cvt.rn.f16.f32 t75_3, t75_1;\n"
+        "cvt.rn.f16.f32 t75_4, t75_2; mov.b32 t75_0, {t75_3, t75_4}; .reg .b32 t75_5; .reg .f32 t75_6, t75_7;\n"
+        ".reg .b16 t75_8, t75_9; mov.b32 t75_6, %5; min.f32 t75_6, t75_6, 0f477FE000;\n"
+        "max.f32 t75_6, t75_6, 0fC77FE000; mov.b32 t75_7, %7; min.f32 t75_7, t75_7, 0f477FE000;\n"
+        "max.f32 t75_7, t75_7, 0fC77FE000; cvt.rn.f16.f32 t75_8, t75_6; cvt.rn.f16.f32 t75_9, t75_7;\n"
+        "mov.b32 t75_5, {t75_8, t75_9}; .reg .b32 t75_10; .reg .f32 t75_11, t75_12; .reg .b16 t75_13, t75_14;\n"
+        "mov.b32 t75_11, %8; min.f32 t75_11, t75_11, 0f477FE000; max.f32 t75_11, t75_11, 0fC77FE000;\n"
+        "mov.b32 t75_12, %9; min.f32 t75_12, t75_12, 0f477FE000; max.f32 t75_12, t75_12, 0fC77FE000;\n"
+        "cvt.rn.f16.f32 t75_13, t75_11; cvt.rn.f16.f32 t75_14, t75_12; mov.b32 t75_10, {t75_13, t75_14};\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {t75_0, t75_5}, {t75_10}, {%0, %1, %2, %3};\n"
+        "}")
                  : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 }
 __device__ __forceinline__ void cp16(void* dst, const void* src, int bytes) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(smem_addr(dst)), "l"(src), "r"(bytes));
+    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
+        "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
+        "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"(smem_addr(dst)), "l"(src), "r"(bytes));
 }
 // FP32 or BF16 activations (a dense prompt chunk passes BF16 rows, a caller on the FP32 path FP32)
 __device__ __forceinline__ float ld1(const float* p) { return *p; }
@@ -286,6 +340,31 @@ template <int DV> __device__ __forceinline__ int value_index(int row, int col) {
     else return row * DV + col;
 }
 
+#if BASALT_TURING
+// sm_75 has no mbarrier: word 0 holds the arrivals of the current phase (low 16 bits) and the count it needs (high 16
+// bits), word 1 counts completed phases.  The producer's copies are synchronous there, so its arrival is a plain one.
+__device__ __forceinline__ void mbar_init(uint64_t* b, unsigned count) {
+    unsigned* w = reinterpret_cast<unsigned*>(b);
+    w[0] = count << 16;
+    w[1] = 0;
+}
+__device__ __forceinline__ void mbar_wait(uint64_t* b, unsigned parity) {
+    const volatile unsigned* w = reinterpret_cast<const volatile unsigned*>(b);
+    while ((w[1] & 1u) == (parity & 1u)) {}
+    __threadfence_block();
+}
+__device__ __forceinline__ void mbar_arrive(uint64_t* b) {
+    unsigned* w = reinterpret_cast<unsigned*>(b);
+    __threadfence_block();
+    const unsigned old = atomicAdd(&w[0], 1u);
+    if ((old & 0xFFFFu) + 1u == old >> 16) {
+        atomicSub(&w[0], old >> 16);
+        __threadfence_block();
+        atomicAdd(&w[1], 1u);
+    }
+}
+__device__ __forceinline__ void mbar_arrive_cp_async(uint64_t* b) { mbar_arrive(b); }
+#else
 __device__ __forceinline__ void mbar_init(uint64_t* b, unsigned count) {
     asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" ::"r"(smem_addr(b)), "r"(count) : "memory");
 }
@@ -309,6 +388,7 @@ __device__ __forceinline__ void mbar_arrive(uint64_t* b) {
 __device__ __forceinline__ void mbar_arrive_cp_async(uint64_t* b) {
     asm volatile("cp.async.mbarrier.arrive.noinc.shared::cta.b64 [%0];" ::"r"(smem_addr(b)) : "memory");
 }
+#endif
 __device__ __forceinline__ unsigned movmatrix_t(unsigned pair) {
     unsigned v;
     asm("movmatrix.sync.aligned.m8n8.trans.b16 %0, %1;" : "=r"(v) : "r"(pair));

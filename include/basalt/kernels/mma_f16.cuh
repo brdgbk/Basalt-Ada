@@ -2,9 +2,9 @@
 // `mma.sync.m16n8k16` with f16 operands, and the BF16 / FP8 E4M3 -> packed FP16 conversions that feed them.  Device
 // inlines plus one host helper (the dynamic shared-memory opt-in).  Include from a .cu.
 //
-// Everything here needs sm_80+; the device inlines are only defined for `__CUDA_ARCH__ >= 800` (or for the host pass
-// of a `.cu` compile, so a file's own `#if` guards its calls).  `mma_smem_ready` is the run-time half of that: it
-// refuses a device below sm_80, which a build for several architectures may well load a working cubin onto.
+// Everything here needs sm_75+ (sm_75 through the Turing templates of turing_ptx.cuh); the device inlines are only
+// defined for `__CUDA_ARCH__ >= 750` (or for the host pass of a `.cu` compile, so a file's own `#if` guards its calls).
+// `mma_smem_ready` is the run-time half of that: it refuses a device below sm_75.
 //
 // FP16 holds far less range than BF16 or FP32, so every conversion from wider input saturates at +-65504, the largest
 // finite FP16 value: an `Inf` operand turns a whole MMA tile's accumulator into NaN, while a saturated one only skews
@@ -19,13 +19,14 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels::mma_f16 {
 
 /// the largest finite FP16 value: wider input is saturated to it before conversion
 constexpr float kFp16Max = 65504.0f;
 
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 750
 
 /// four 8x8 b16 matrices from shared memory into a warp's MMA A registers
 __device__ __forceinline__ void ldsm4(uint32_t (&r)[4], const void* p) {
@@ -43,7 +44,11 @@ __device__ __forceinline__ void ldsm4t(uint32_t (&r)[4], const void* p) {
 
 /// c += a * b, m16n8k16, f16 operands accumulated in f32
 __device__ __forceinline__ void mma16816h(float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+    asm volatile(BASALT_TURING_PTX("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};",
+        "{ .reg .f32 t75_0, t75_1, t75_2, t75_3;\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {t75_0, t75_1, t75_2, t75_3}, {%4, %5}, {%8}, {%0, %1, %2, %3};\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%6, %7}, {%9}, {t75_0, t75_1, t75_2, t75_3};\n"
+        "}")
                  : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
@@ -78,7 +83,7 @@ __device__ __forceinline__ uint32_t e4m3x2_to_h2_f32scale(uint32_t codes, float 
     return *reinterpret_cast<const uint32_t*>(&h);
 }
 
-#endif  // __CUDA_ARCH__ >= 800
+#endif  // __CUDA_ARCH__ >= 750
 
 /// Per-device cache for `mma_smem_ready`.  Each kernel instantiation owns its own instance (function pointers to
 /// `kernel<true>` and `kernel<false>` share the same C++ type, so a function-local static inside a template on
@@ -89,7 +94,7 @@ struct MmaSmemCache {
 };
 
 /// Raises `kernel`'s dynamic shared-memory limit to `smem_bytes` on the current device and reports whether the
-/// tensor-core path may run there: false on a device below sm_80, and false on a card that rejects the allocation.
+/// tensor-core path may run there: false on a device below sm_75, and false on a card that rejects the allocation.
 /// The answer is cached per device in `cache`, because a card that rejects the opt-in rejects it every time, and a
 /// launch of the fallback kernel must not pay for the query.  A rejected `cudaFuncSetAttribute` leaves the error
 /// latched: it is cleared here so the caller's next CUDA call is not blamed for it.
@@ -98,9 +103,10 @@ inline bool mma_smem_ready(MmaSmemCache& cache, KernelFn kernel, size_t smem_byt
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0) return false;
     const auto cc_ok = [&dev] {
-        int cc_major = 0;
+        int cc_major = 0, cc_minor = 0;
         return cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
-               cc_major >= 8;
+               cudaDeviceGetAttribute(&cc_minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess &&
+               cc_major * 10 + cc_minor >= 75;
     };
     if (dev >= MmaSmemCache::kMaxDevs) {
         const bool ok = cc_ok() &&

@@ -41,7 +41,7 @@ using detail::wide_reduce_epilogue;
 __global__ void __launch_bounds__(128, 2)
 native_q6k_mma_wide_kernel(const WideQ6KBlock* __restrict__ w, const WideQ81Block* __restrict__ x,
                            float* __restrict__ y, int n_in, int n_out, int ncols) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
     constexpr int NTILES = 2;
     constexpr int SLOTS = 128 * NTILES;
     extern __shared__ float s_part[];   // [32][SLOTS]
@@ -194,7 +194,7 @@ __global__ void __launch_bounds__(256, NTILES <= 2 ? 2 : 1)
 native_q45k_mma_wide_kernel(const std::conditional_t<IsQ5K, WideQ5KBlock, WideQ4KBlock>* __restrict__ w,
                             const WideQ81Block* __restrict__ x, float* __restrict__ y,
                             int n_in, int n_out, int ncols) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
     using Block = std::conditional_t<IsQ5K, WideQ5KBlock, WideQ4KBlock>;
     constexpr int SLOTS = 128 * NTILES;
     extern __shared__ float s_part[];   // [32][SLOTS]
@@ -377,10 +377,10 @@ int kquant_wide_mma_ready() {
                 cudaFuncGetAttributes(&fa[4], native_q45k_mma_wide_kernel<false, 1>) == cudaSuccess &&
                 cudaFuncGetAttributes(&fa[5], native_q45k_mma_wide_kernel<false, 2>) == cudaSuccess &&
                 cudaFuncGetAttributes(&fa[6], native_q45k_mma_wide_kernel<false, 4>) == cudaSuccess &&
-                major >= 8 && sms > 0 &&
-                fa[0].ptxVersion >= 80 && fa[1].ptxVersion >= 80 && fa[2].ptxVersion >= 80 &&
-                fa[3].ptxVersion >= 80 && fa[4].ptxVersion >= 80 && fa[5].ptxVersion >= 80 &&
-                fa[6].ptxVersion >= 80;
+                major >= 7 && sms > 0 &&
+                fa[0].ptxVersion >= 75 && fa[1].ptxVersion >= 75 && fa[2].ptxVersion >= 75 &&
+                fa[3].ptxVersion >= 75 && fa[4].ptxVersion >= 75 && fa[5].ptxVersion >= 75 &&
+                fa[6].ptxVersion >= 75;
             if (!ok) {
                 (void) cudaGetLastError();
                 v = -1;

@@ -30,6 +30,8 @@
 #include <type_traits>
 
 #include "basalt/log.hpp"
+#include "basalt/kernels/turing_ptx.cuh"
+#include "basalt/core/cuda_cc.hpp"
 
 namespace basalt::prefill::fp4_dense {
 namespace {
@@ -242,7 +244,11 @@ __device__ __forceinline__ void stores_read() {
 
 // 16 bytes to shared memory, the first `n` of them from src and zeros after
 __device__ __forceinline__ void cp16z(void* dst, const void* src, int n) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(smem_addr(dst)), "l"(src), "r"(n) : "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
+        "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
+        "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"(smem_addr(dst)), "l"(src), "r"(n) : "memory");
 }
 
 __device__ __forceinline__ void ldmatrix_x4(unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3, unsigned addr) {
@@ -306,7 +312,7 @@ struct alignas(128) Shared {
     alignas(16) float gs[kBT];      // a BF16 output: the tile's token scales (zero past the call's tokens)
 };
 constexpr int kSmem = (int) sizeof(Shared);
-static_assert(kSmem <= 99 * 1024, "one block's shared memory");
+static_assert(kSmem <= basalt::core::kSmemOptIn, "one block's shared memory");
 // A block's BF16 output tile takes the code stages' memory once the K loop is over: slabs of kSlabRows rows (128 bytes
 // a token).
 constexpr int kSlabRows = 64, kSlabBytes = kBT * kSlabRows * 2;
@@ -403,8 +409,10 @@ __global__ __launch_bounds__(kThreads, 1) void kernel(const __grid_constant__ Pa
                 const int t = token_begin + c * 4;
                 cp16z(sh.gs + c * 4, p.gs + t, min(max(p.tokens - t, 0), 4) * 4);
             }
-            asm volatile("cp.async.commit_group;" ::: "memory");
-            asm volatile("cp.async.wait_group 0;" ::: "memory");
+            asm volatile(BASALT_TURING_PTX("cp.async.commit_group;",
+                "") ::: "memory");
+            asm volatile(BASALT_TURING_PTX("cp.async.wait_group 0;",
+                "") ::: "memory");
             __syncwarp();
         }
         const int fetch_at = max(first, ktiles - kFetchStages);
@@ -758,7 +766,7 @@ template <bool SWIGLU, bool ADD, bool BF = false, bool F32 = false> void launch(
     ck(cudaGetLastError(), "product");
 }
 
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 75
 #include "fp4_dense_ada.cuh"
 #endif  // BASALT_CUDA_CC >= 100
 
@@ -851,12 +859,12 @@ void product(const void* w, const float* w_scale, int64_t rows, int64_t K, const
     p.ld = ld;
     if (add) launch<false, true>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
     else launch<false, false>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 75
     if (add) launch_ada<false, true>(w, nullptr, w_scale, nullptr, rows, K, act, gs, tokens, dst, ld, nullptr, (cudaStream_t) stream);
     else launch_ada<false, false>(w, nullptr, w_scale, nullptr, rows, K, act, gs, tokens, dst, ld, nullptr, (cudaStream_t) stream);
 #else
     (void) w; (void) w_scale; (void) rows; (void) K; (void) act; (void) gs; (void) tokens; (void) dst; (void) ld; (void) add; (void) stream;
-    basalt::log::error("basalt", "fp4 dense requires sm_89+"); std::exit(1);
+    basalt::log::error("basalt", "fp4 dense requires sm_75+"); std::exit(1);
 #endif
 }
 
@@ -870,11 +878,11 @@ void product_bf16(const void* w, const float* w_scale, int64_t rows, int64_t K, 
     p.dst = reinterpret_cast<float*>(dst);
     p.ld = ld;
     launch<false, false, true>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 75
     launch_ada<false, false, true>(w, nullptr, w_scale, nullptr, rows, K, act, gs, tokens, dst, ld, nullptr, (cudaStream_t) stream);
 #else
     (void) w; (void) w_scale; (void) rows; (void) K; (void) act; (void) gs; (void) tokens; (void) dst; (void) ld; (void) stream;
-    basalt::log::error("basalt", "fp4 dense requires sm_89+"); std::exit(1);
+    basalt::log::error("basalt", "fp4 dense requires sm_75+"); std::exit(1);
 #endif
 }
 
@@ -888,11 +896,11 @@ void product_add_bf16(const void* w, const float* w_scale, int64_t rows, int64_t
     p.dst = reinterpret_cast<float*>(dst);
     p.ld = ld;
     launch<false, true, true>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 75
     launch_ada<false, true, true>(w, nullptr, w_scale, nullptr, rows, K, act, gs, tokens, dst, ld, nullptr, (cudaStream_t) stream);
 #else
     (void) w; (void) w_scale; (void) rows; (void) K; (void) act; (void) gs; (void) tokens; (void) dst; (void) ld; (void) stream;
-    basalt::log::error("basalt", "fp4 dense requires sm_89+"); std::exit(1);
+    basalt::log::error("basalt", "fp4 dense requires sm_75+"); std::exit(1);
 #endif
 }
 
@@ -927,11 +935,11 @@ void swiglu(const void* w_gate, const void* w_up, const float* s_gate, const flo
     p.hdst = reinterpret_cast<__nv_bfloat16*>(dst);
     p.ld = ld;
     launch<true, false>(p, w_gate, w_up, rows, K, act, tokens, (cudaStream_t) stream);
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 75
     launch_ada<true, false>(w_gate, w_up, s_gate, s_up, rows, K, act, gs, tokens, dst, ld, amax, (cudaStream_t) stream);
 #else
     (void) w_gate; (void) w_up; (void) s_gate; (void) s_up; (void) rows; (void) K; (void) act; (void) gs; (void) tokens; (void) dst; (void) ld; (void) stream; (void) amax;
-    basalt::log::error("basalt", "fp4 dense requires sm_89+"); std::exit(1);
+    basalt::log::error("basalt", "fp4 dense requires sm_75+"); std::exit(1);
 #endif
 }
 

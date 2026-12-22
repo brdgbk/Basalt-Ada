@@ -20,6 +20,7 @@
 #include "basalt/log.hpp"
 
 #include "basalt/models/qwen4exp/shape.hpp"
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 using models::qwen4exp::kFlash;

@@ -7,6 +7,7 @@
 #include <cuda.h>
 
 #include <type_traits>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 namespace fp8_tma {
@@ -176,13 +177,60 @@ __device__ __forceinline__ void ada_ldsm2(unsigned& r0, unsigned& r1, unsigned a
 }
 __device__ __forceinline__ void ada_mma_e4m3(float& c0, float& c1, float& c2, float& c3, unsigned a0, unsigned a1,
                                              unsigned a2, unsigned a3, unsigned b0, unsigned b1) {
-    asm volatile("mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 "
-                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+    asm volatile(BASALT_TURING_PTX("mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n",
+        "{ .reg .b32 t75_0; mov.b32 t75_0, 0x5C005C00; .reg .b32 t75_1, t75_2, t75_3;\n"
+        "prmt.b32 t75_3, %4, 0, 0x4140; .reg .b32 t75_4, t75_5; and.b32 t75_4, t75_3, 0x007F007F;\n"
+        "shl.b32 t75_4, t75_4, 7; and.b32 t75_5, t75_3, 0x00800080; shl.b32 t75_5, t75_5, 8;\n"
+        "or.b32 t75_4, t75_4, t75_5; mul.rn.f16x2 t75_1, t75_4, t75_0; .reg .b32 t75_6;\n"
+        "prmt.b32 t75_6, %4, 0, 0x4342; .reg .b32 t75_7, t75_8; and.b32 t75_7, t75_6, 0x007F007F;\n"
+        "shl.b32 t75_7, t75_7, 7; and.b32 t75_8, t75_6, 0x00800080; shl.b32 t75_8, t75_8, 8;\n"
+        "or.b32 t75_7, t75_7, t75_8; mul.rn.f16x2 t75_2, t75_7, t75_0; .reg .b32 t75_9, t75_10, t75_11;\n"
+        "prmt.b32 t75_11, %5, 0, 0x4140; .reg .b32 t75_12, t75_13; and.b32 t75_12, t75_11, 0x007F007F;\n"
+        "shl.b32 t75_12, t75_12, 7; and.b32 t75_13, t75_11, 0x00800080; shl.b32 t75_13, t75_13, 8;\n"
+        "or.b32 t75_12, t75_12, t75_13; mul.rn.f16x2 t75_9, t75_12, t75_0; .reg .b32 t75_14;\n"
+        "prmt.b32 t75_14, %5, 0, 0x4342; .reg .b32 t75_15, t75_16; and.b32 t75_15, t75_14, 0x007F007F;\n"
+        "shl.b32 t75_15, t75_15, 7; and.b32 t75_16, t75_14, 0x00800080; shl.b32 t75_16, t75_16, 8;\n"
+        "or.b32 t75_15, t75_15, t75_16; mul.rn.f16x2 t75_10, t75_15, t75_0; .reg .b32 t75_17, t75_18, t75_19;\n"
+        "prmt.b32 t75_19, %6, 0, 0x4140; .reg .b32 t75_20, t75_21; and.b32 t75_20, t75_19, 0x007F007F;\n"
+        "shl.b32 t75_20, t75_20, 7; and.b32 t75_21, t75_19, 0x00800080; shl.b32 t75_21, t75_21, 8;\n"
+        "or.b32 t75_20, t75_20, t75_21; mul.rn.f16x2 t75_17, t75_20, t75_0; .reg .b32 t75_22;\n"
+        "prmt.b32 t75_22, %6, 0, 0x4342; .reg .b32 t75_23, t75_24; and.b32 t75_23, t75_22, 0x007F007F;\n"
+        "shl.b32 t75_23, t75_23, 7; and.b32 t75_24, t75_22, 0x00800080; shl.b32 t75_24, t75_24, 8;\n"
+        "or.b32 t75_23, t75_23, t75_24; mul.rn.f16x2 t75_18, t75_23, t75_0; .reg .b32 t75_25, t75_26, t75_27;\n"
+        "prmt.b32 t75_27, %7, 0, 0x4140; .reg .b32 t75_28, t75_29; and.b32 t75_28, t75_27, 0x007F007F;\n"
+        "shl.b32 t75_28, t75_28, 7; and.b32 t75_29, t75_27, 0x00800080; shl.b32 t75_29, t75_29, 8;\n"
+        "or.b32 t75_28, t75_28, t75_29; mul.rn.f16x2 t75_25, t75_28, t75_0; .reg .b32 t75_30;\n"
+        "prmt.b32 t75_30, %7, 0, 0x4342; .reg .b32 t75_31, t75_32; and.b32 t75_31, t75_30, 0x007F007F;\n"
+        "shl.b32 t75_31, t75_31, 7; and.b32 t75_32, t75_30, 0x00800080; shl.b32 t75_32, t75_32, 8;\n"
+        "or.b32 t75_31, t75_31, t75_32; mul.rn.f16x2 t75_26, t75_31, t75_0; .reg .b32 t75_33, t75_34, t75_35;\n"
+        "prmt.b32 t75_35, %8, 0, 0x4140; .reg .b32 t75_36, t75_37; and.b32 t75_36, t75_35, 0x007F007F;\n"
+        "shl.b32 t75_36, t75_36, 7; and.b32 t75_37, t75_35, 0x00800080; shl.b32 t75_37, t75_37, 8;\n"
+        "or.b32 t75_36, t75_36, t75_37; mul.rn.f16x2 t75_33, t75_36, t75_0; .reg .b32 t75_38;\n"
+        "prmt.b32 t75_38, %8, 0, 0x4342; .reg .b32 t75_39, t75_40; and.b32 t75_39, t75_38, 0x007F007F;\n"
+        "shl.b32 t75_39, t75_39, 7; and.b32 t75_40, t75_38, 0x00800080; shl.b32 t75_40, t75_40, 8;\n"
+        "or.b32 t75_39, t75_39, t75_40; mul.rn.f16x2 t75_34, t75_39, t75_0; .reg .b32 t75_41, t75_42, t75_43;\n"
+        "prmt.b32 t75_43, %9, 0, 0x4140; .reg .b32 t75_44, t75_45; and.b32 t75_44, t75_43, 0x007F007F;\n"
+        "shl.b32 t75_44, t75_44, 7; and.b32 t75_45, t75_43, 0x00800080; shl.b32 t75_45, t75_45, 8;\n"
+        "or.b32 t75_44, t75_44, t75_45; mul.rn.f16x2 t75_41, t75_44, t75_0; .reg .b32 t75_46;\n"
+        "prmt.b32 t75_46, %9, 0, 0x4342; .reg .b32 t75_47, t75_48; and.b32 t75_47, t75_46, 0x007F007F;\n"
+        "shl.b32 t75_47, t75_47, 7; and.b32 t75_48, t75_46, 0x00800080; shl.b32 t75_48, t75_48, 8;\n"
+        "or.b32 t75_47, t75_47, t75_48; mul.rn.f16x2 t75_42, t75_47, t75_0;\n"
+        ".reg .f32 t75_49, t75_50, t75_51, t75_52;\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {t75_49, t75_50, t75_51, t75_52}, {t75_1, t75_9}, {t75_33}, {%0, %1, %2, %3};\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {t75_49, t75_50, t75_51, t75_52}, {t75_2, t75_10}, {t75_34}, {t75_49, t75_50, t75_51, t75_52};\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {t75_49, t75_50, t75_51, t75_52}, {t75_17, t75_25}, {t75_41}, {t75_49, t75_50, t75_51, t75_52};\n"
+        "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {t75_18, t75_26}, {t75_42}, {t75_49, t75_50, t75_51, t75_52};\n"
+        "}")
                  : "+f"(c0), "+f"(c1), "+f"(c2), "+f"(c3)
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 }
 __device__ __forceinline__ void ada_cp16z(void* dst, const void* src, int n) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(ada_su(dst)), "l"(src), "r"(n) : "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
+        "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
+        "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"(ada_su(dst)), "l"(src), "r"(n) : "memory");
 }
 __device__ __forceinline__ int ada_sw64(int row, int byte) { return row * kAdaBk + (byte ^ ((row & 3) << 4)); }
 
@@ -227,7 +275,8 @@ __global__ void __launch_bounds__(kAdaNt) fp8_a8_gemm_ada_kernel(const __grid_co
             }
             ada_cp16z(ws + ada_sw64(r, c), ok ? (p.w + (std::int64_t) wr * p.k + k0 + c) : p.w, ok ? 16 : 0);
         }
-        asm volatile("cp.async.commit_group;" ::: "memory");
+        asm volatile(BASALT_TURING_PTX("cp.async.commit_group;",
+            "") ::: "memory");
     };
 
     float acc[kAdaMt][kAdaMr][4] = {};
@@ -240,9 +289,11 @@ __global__ void __launch_bounds__(kAdaNt) fp8_a8_gemm_ada_kernel(const __grid_co
         const int st = kt & 1;
         if (kt + 1 < k_tiles) {
             issue_stage(kt + 1, st ^ 1);
-            asm volatile("cp.async.wait_group 1;" ::: "memory");
+            asm volatile(BASALT_TURING_PTX("cp.async.wait_group 1;",
+                "") ::: "memory");
         } else {
-            asm volatile("cp.async.wait_group 0;" ::: "memory");
+            asm volatile(BASALT_TURING_PTX("cp.async.wait_group 0;",
+                "") ::: "memory");
         }
         __syncthreads();
 

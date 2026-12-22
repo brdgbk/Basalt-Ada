@@ -13,6 +13,7 @@
 // streams at a third of the rate: the copy engine's per-request cost.)
 
 #include "kernels/cuda/expert_tile.cuh"
+#include "basalt/core/cuda_cc.hpp"
 
 namespace basalt::kernels::xt {
 
@@ -37,7 +38,7 @@ struct TmaCfg {
     static constexpr int SLOT = W_SLOT + A_SLOT + 16;       ///< + the item header {group, first entry, entries}
     static constexpr int SMEM = NS * SLOT + 2 * NS * 8;
     static_assert(K % KS_ == 0 && TT % 8 == 0 && TT <= 32 && ROWS <= 256 && SLOT % 16 == 0, "tile shape");
-    static_assert(SMEM <= 99 * 1024, "stages fit an SM's shared memory");
+    static_assert(SMEM <= basalt::core::kSmemOptIn, "stages fit an SM's shared memory");
 };
 
 namespace tma {

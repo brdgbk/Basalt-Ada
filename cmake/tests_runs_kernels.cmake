@@ -626,6 +626,13 @@ if(BUILD_TESTING)
   target_link_libraries(doorbell_abort_test PRIVATE kernels ${_gpu_runtime_target})
   basalt_gpu_test(NAME doorbell_abort_test COMMAND doorbell_abort_test)
   set_tests_properties(doorbell_abort_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+
+  # the sm_75 templates of BASALT_TURING_PTX (and, on newer cards, the native instructions) against a CPU reference
+  add_executable(turing_ptx_test tests/kernels/turing_ptx_test.cu)
+  target_include_directories(turing_ptx_test PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(turing_ptx_test PRIVATE ${_gpu_runtime_target})
+  basalt_gpu_test(NAME turing_ptx_test COMMAND turing_ptx_test)
+  set_tests_properties(turing_ptx_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 endif()
 
 # The red-control of the compute-sanitizer tail check: it plants a one-byte over-read past a 17-byte allocation, so a

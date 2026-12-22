@@ -1,5 +1,6 @@
 // src/prefill/i8_gemm_ada.cuh - Ada (sm_89) segmented INT8 m16n8k32 GEMM fallback for prefill/i8_gemm.cu.
 #pragma once
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::prefill::i8 {
 namespace {
@@ -28,7 +29,11 @@ __device__ __forceinline__ void ada_ldsm2(unsigned& r0, unsigned& r1, unsigned a
     asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];\n" : "=r"(r0), "=r"(r1) : "r"(a));
 }
 __device__ __forceinline__ void ada_cp16z(void* dst, const void* src, int n) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(ada_su(dst)), "l"(src), "r"(n) : "memory");
+    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16, %2;",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; .reg .pred t75_4; setp.ne.s32 t75_4, %2, 0; mov.b32 t75_0, 0;\n"
+        "mov.b32 t75_1, 0; mov.b32 t75_2, 0; mov.b32 t75_3, 0;\n"
+        "@t75_4 ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"(ada_su(dst)), "l"(src), "r"(n) : "memory");
 }
 template <bool Planes>
 __device__ __forceinline__ int ada_sw(int row, int byte) {
@@ -73,7 +78,8 @@ __global__ void __launch_bounds__(kAdaNt) gemm_ada_kernel(const __grid_constant_
             const int wr = row0 + r;
             ada_cp16z(ws + ada_sw<Planes>(r, c), s.w + (int64_t) wr * p.k_cols + k0 + c, 16);
         }
-        asm volatile("cp.async.commit_group;" ::: "memory");
+        asm volatile(BASALT_TURING_PTX("cp.async.commit_group;",
+            "") ::: "memory");
     };
 
     int acc[kAdaMt][kAdaMr][4] = {};
@@ -84,9 +90,11 @@ __global__ void __launch_bounds__(kAdaNt) gemm_ada_kernel(const __grid_constant_
     for (int kt = 0; kt < k_tiles; ++kt) {
         if (kt + 1 < k_tiles) {
             issue_stage(kt + 1, (kt + 1) & 1);
-            asm volatile("cp.async.wait_group 1;" ::: "memory");
+            asm volatile(BASALT_TURING_PTX("cp.async.wait_group 1;",
+                "") ::: "memory");
         } else {
-            asm volatile("cp.async.wait_group 0;" ::: "memory");
+            asm volatile(BASALT_TURING_PTX("cp.async.wait_group 0;",
+                "") ::: "memory");
         }
         __syncthreads();
         const int st = kt & 1;

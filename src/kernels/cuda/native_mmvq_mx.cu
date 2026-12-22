@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 namespace {
@@ -71,7 +72,7 @@ int device_sms(cudaStream_t stream) {
     return v > 0 ? v : 0;
 }
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
 __device__ __forceinline__ uint4 ld_cs_u4(const void* p) {
     uint4 v;
     asm volatile("ld.global.cs.v4.u32 {%0,%1,%2,%3}, [%4];\n"
@@ -86,7 +87,8 @@ template <int WPB>
 __device__ __forceinline__ uint32_t ld_mx_u32(const void* p) {
     if constexpr (WPB >= 16) {
         uint32_t v;
-        asm volatile("ld.global.nc.L2::256B.b32 %0, [%1];\n" : "=r"(v) : "l"(p));
+        asm volatile(BASALT_TURING_PTX("ld.global.nc.L2::256B.b32 %0, [%1];\n",
+            "ld.global.nc.b32 %0, [%1];") : "=r"(v) : "l"(p));
         return v;
     } else {
         return __ldg(reinterpret_cast<const uint32_t*>(p));
@@ -104,7 +106,7 @@ __device__ __forceinline__ void mx_mmvq_stage(const uint8_t* __restrict__ w_base
                                               float* __restrict__ y_base, int n_in, int ncols, int64_t x_col_words,
                                               int64_t y_col_stride, int row0, int col0, int tid, float* s_part,
                                               const int* __restrict__ gather = nullptr) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
     static_assert(WPB == 8 || WPB == 16 || WPB == 32);
     static_assert(RPB == 8 || RPB == 16);
     constexpr int kThreads = 32 * WPB;

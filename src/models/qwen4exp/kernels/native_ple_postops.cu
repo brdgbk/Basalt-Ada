@@ -32,6 +32,7 @@
 #include <string>
 
 #include "basalt/models/qwen4exp/shape.hpp"
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace basalt::kernels {
 // the code once for each hidden size a shape with per-layer embeddings has: Flash-Next's copy is the code it always had

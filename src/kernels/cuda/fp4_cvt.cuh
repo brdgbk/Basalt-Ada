@@ -3,6 +3,7 @@
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
 #include <cstdint>
+#include "basalt/kernels/turing_ptx.cuh"
 // src/kernels/cuda/fp4_cvt.cuh - the E2M1 / E4M3 -> FP16 conversions, shared by the tile experts (expert_tile.cuh) and
 // the v3 prompt attention (qsa_prompt_attn.cu) and the decode verify attention (qsa_dec_attn.cu). cvt.rn.f16x2.e2m1x2 / cvt.rn.f16x2.e4m3x2 exist only on the arch- and
 // family-specific targets, so only translation units built for BASALT_CUDA_ARCH_A include this header.
@@ -31,7 +32,16 @@ __device__ __forceinline__ void e2m1x8_f16x2(uint32_t w, uint32_t (&d)[4]) {
 // the two halves of a word as two f16 pairs of E4M3 codes, exactly (read in place)
 __device__ __forceinline__ void e4m3x4_f16x2(uint32_t w, uint32_t& lo, uint32_t& hi) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
-    asm("{ .reg .b16 h0, h1; mov.b32 {h0, h1}, %2; cvt.rn.f16x2.e4m3x2 %0, h0; cvt.rn.f16x2.e4m3x2 %1, h1; }"
+    asm(BASALT_TURING_PTX("{ .reg .b16 h0, h1; mov.b32 {h0, h1}, %2; cvt.rn.f16x2.e4m3x2 %0, h0; cvt.rn.f16x2.e4m3x2 %1, h1; }",
+        "{ .reg .b16 h0, h1; mov.b32 {h0, h1}, %2; { .reg .b32 t75_0; cvt.u32.u16 t75_0, h0; .reg .b32 t75_1;\n"
+        "prmt.b32 t75_0, t75_0, 0, 0x4140; .reg .b32 t75_2; mov.b32 t75_2, 0x5C005C00; .reg .b32 t75_3, t75_4;\n"
+        "and.b32 t75_3, t75_0, 0x007F007F; shl.b32 t75_3, t75_3, 7; and.b32 t75_4, t75_0, 0x00800080;\n"
+        "shl.b32 t75_4, t75_4, 8; or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2;\n"
+        "mov.b32 %0, t75_1; } { .reg .b32 t75_0; cvt.u32.u16 t75_0, h1; .reg .b32 t75_1;\n"
+        "prmt.b32 t75_0, t75_0, 0, 0x4140; .reg .b32 t75_2; mov.b32 t75_2, 0x5C005C00; .reg .b32 t75_3, t75_4;\n"
+        "and.b32 t75_3, t75_0, 0x007F007F; shl.b32 t75_3, t75_3, 7; and.b32 t75_4, t75_0, 0x00800080;\n"
+        "shl.b32 t75_4, t75_4, 8; or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2;\n"
+        "mov.b32 %1, t75_1; }}")
         : "=r"(lo), "=r"(hi) : "r"(w));
 #else
     auto cvt1 = [](uint32_t b) -> uint32_t {

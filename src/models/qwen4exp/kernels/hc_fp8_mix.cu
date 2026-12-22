@@ -302,7 +302,10 @@ bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
     Mode mode{};
     if (!prepare_read(a, r, mode)) return false;
     const Scratch s = scratch();
-    if (a.T <= kStreamColumns)
+    // the stream route's down kernel stages more than a 64 KB opt-in holds: such a card takes the encoded route at
+    // every width (the same bits a token)
+    constexpr bool kStreamFits = stream_down_shared_bytes<kStreamColumns>() <= basalt::core::kSmemOptIn;
+    if (kStreamFits && a.T <= kStreamColumns)
         launch_stream(r, mode, s, stream);
     else
         launch_encoded(r, mode, s, stream, true);
