@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include "basalt/kernels/turing_ptx.cuh"
 
 namespace {
 
@@ -43,13 +44,18 @@ __device__ __forceinline__ float warp_sum(float v) {
 
 // ------------------------------------------------------------------ the kernel before (verbatim)
 __device__ __forceinline__ void gdn_cp4(float* smem, const float* gmem) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n" ::"r"((unsigned) __cvta_generic_to_shared(smem)), "l"(gmem));
+    asm volatile(BASALT_TURING_PTX("cp.async.ca.shared.global [%0], [%1], 4;\n",
+        "{ .reg .b32 t75_0; ld.global.b32 t75_0, [%1]; st.shared.b32 [%0], t75_0; }") ::"r"((unsigned) __cvta_generic_to_shared(smem)), "l"(gmem));
 }
 __device__ __forceinline__ void gdn_cp16(float* smem, const float* gmem) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"((unsigned) __cvta_generic_to_shared(smem)), "l"(gmem));
+    asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
+        "{ .reg .b32 t75_0, t75_1, t75_2, t75_3; ld.global.v4.b32 {t75_0, t75_1, t75_2, t75_3}, [%1];\n"
+        "st.shared.v4.b32 [%0], {t75_0, t75_1, t75_2, t75_3}; }") ::"r"((unsigned) __cvta_generic_to_shared(smem)), "l"(gmem));
 }
-__device__ __forceinline__ void gdn_cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
-__device__ __forceinline__ void gdn_cp_wait_prev() { asm volatile("cp.async.wait_group 1;\n" ::); }
+__device__ __forceinline__ void gdn_cp_commit() { asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
+    "\n") ::); }
+__device__ __forceinline__ void gdn_cp_wait_prev() { asm volatile(BASALT_TURING_PTX("cp.async.wait_group 1;\n",
+    "\n") ::); }
 constexpr int VPK = HV / HK;
 constexpr int GDN_WC = 16, GDN_WNCB = S / GDN_WC, GDN_WTB = 16;
 __global__ void __launch_bounds__(GDN_WC * 8) gdn_rec_wl_kernel(float* __restrict__ state, const float* __restrict__ h,
