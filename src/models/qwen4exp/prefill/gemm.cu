@@ -435,10 +435,17 @@ bool Gemm::prepare_handle(std::string& err) {
                       CUDA_R_16F, (int) K16, &beta, Y, CUDA_R_32F, (int) N16, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
          "cublasGemmEx f16 warm-up");
     for (const int64_t wt : warm_t)
-        for (const int64_t n : {HD, E})
-            note(cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, (int) n, (int) wt, (int) E, &alpha, W, CUDA_R_16BF, (int) E, X,
-                              CUDA_R_16BF, (int) E, &beta, Y, CUDA_R_32F, (int) n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
-                 "cublasGemmEx bf16 warm-up");
+        for (const int64_t n : {HD, E}) {
+            const cublasStatus_t s = cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, (int) n, (int) wt, (int) E, &alpha, W,
+                                                  CUDA_R_16BF, (int) E, X, CUDA_R_16BF, (int) E, &beta, Y, CUDA_R_32F,
+                                                  (int) n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+            // a card cuBLAS runs no BF16 product on fails every prompt the same way: stop here, before one is read
+            if (s == CUBLAS_STATUS_ARCH_MISMATCH || s == CUBLAS_STATUS_NOT_SUPPORTED) {
+                basalt::log::error("basalt", "prefill gemm: cuBLAS runs no BF16 product on this GPU (status %d)", (int) s);
+                std::exit(1);
+            }
+            note(s, "cublasGemmEx bf16 warm-up");
+        }
     cudaDeviceSynchronize();
     note(cublasSetWorkspace(h, nullptr, 0), "cublasSetWorkspace");
     cudaFree(tmp);
