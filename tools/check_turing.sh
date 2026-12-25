@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Checks a Turing (sm_75) card end to end and keeps everything in one log: the system, the build, the instruction test,
 # the GPU parity tests, basalt doctor, the memory plan for the largest context that keeps the expert cache, a Qwen4
-# launch with greedy output compared with drafting on and off, and basalt-bench. docs/turing.md says how to read it.
+# launch with greedy output compared with windows of 2 and 8 tokens, and basalt-bench. docs/turing.md says how to read it.
 #
 #   tools/check_turing.sh MODEL.basalt [BUILD_DIR]      (BUILD_DIR default build75)
 #
-# Environment: CUDACXX (default /usr/local/cuda/bin/nvcc), SKIP_BUILD=1 (use BUILD_DIR as built), MAX_CONTEXT=N (skip
-# the plan's choice), PREFILL=N (the bench's prompt depth, default 16384), OUT=DIR (default turing-check-DATE).
+# Environment: CUDACXX (default /usr/local/cuda/bin/nvcc), SKIP_BUILD=1 (use BUILD_DIR as built), SKIP_TESTS=1 (no
+# ctest -L gpu, about 17 minutes), MAX_CONTEXT=N (skip the plan's choice), PREFILL=N (the bench's prompt depth, default
+# 16384), OUT=DIR (default turing-check-DATE).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -106,22 +107,22 @@ EOF
   [[ -n "${ctx}" ]] && echo "chosen: --max-context ${ctx}"
 }
 
-# A Qwen4 start on a chat prompt. Greedy output is bitwise the same with drafting on or off, so the two runs' tokens
-# must match.
+# A Qwen4 start on a chat prompt. This pack runs its experts in verify windows, so a one-shot run needs --spec 2 or more.
+# Greedy output is bitwise the same at every window width, so the runs at 2 and 8 must give the same tokens.
 launch() {
   local s
-  for s in 0 8; do
+  for s in 2 8; do
     bin/basalt --model "${model}" "${engine[@]}" --max-context "${ctx}" --tokens-file data/bench/conv.ids --max-new 96 \
       --stop-eos --spec "${s}" >"${out}/launch-spec${s}.txt" || return 1
     cat "${out}/launch-spec${s}.txt"
     grep '^T ' "${out}/launch-spec${s}.txt" >"${out}/tokens-spec${s}.txt"
   done
-  [[ -s "${out}/tokens-spec0.txt" ]] || { echo "no tokens came out"; return 1; }
-  if cmp -s "${out}/tokens-spec0.txt" "${out}/tokens-spec8.txt"; then
-    echo "greedy tokens match with drafting on and off ($(wc -l <"${out}/tokens-spec0.txt") tokens)"
+  [[ -s "${out}/tokens-spec2.txt" ]] || { echo "no tokens came out"; return 1; }
+  if cmp -s "${out}/tokens-spec2.txt" "${out}/tokens-spec8.txt"; then
+    echo "greedy tokens match with windows of 2 and 8 tokens ($(wc -l <"${out}/tokens-spec2.txt") tokens)"
   else
-    echo "greedy tokens DIFFER with drafting on and off:"
-    diff "${out}/tokens-spec0.txt" "${out}/tokens-spec8.txt" | head -n 20
+    echo "greedy tokens DIFFER with windows of 2 and 8 tokens:"
+    diff "${out}/tokens-spec2.txt" "${out}/tokens-spec8.txt" | head -n 20
     return 1
   fi
 }
@@ -153,7 +154,7 @@ if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
 fi
 # no card, or a wrong instruction: nothing past here can be trusted
 step instructions instructions || finish 1
-step gpu-tests ctest --test-dir "${build}" -L gpu --output-on-failure
+[[ "${SKIP_TESTS:-0}" == 1 ]] || step gpu-tests ctest --test-dir "${build}" -L gpu --output-on-failure
 step doctor bin/basalt doctor "${model}"
 if [[ -n "${MAX_CONTEXT:-}" ]]; then
   ctx=${MAX_CONTEXT}
