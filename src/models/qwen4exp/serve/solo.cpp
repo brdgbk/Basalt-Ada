@@ -6,6 +6,7 @@
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/models/qwen4exp/shape.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "session.hpp"
 
@@ -191,12 +192,15 @@ Result Engine::solo_window(const Session& slot, const basalt::model::DecodeReque
                 solo_early_err_ = df_on ? "dflash2: the early commit failed" : "dmtp: the early commit failed";
         });
     }
+    const bool prioritize = loan_return_.state.active() && shape_index() == kA3bShape;
+    if (prioritize) loan_return_.state.begin_window(drive.d.usage);
     const bool ran = ver.run(r.n_tokens, r.tokens, r.pos, win_pool_fn, win_pool_user, solo_out, e);
     ver.set_taps_hook(nullptr);
     if (!ran || drive.d.failed) {
         if (drive.d.failed && drive.d.fail) e = drive.d.fail;
         return {Status::Error, e};
     }
+    if (prioritize) loan_return_.state.end_window(drive.d.usage);
     if (loan_return_.state.active()) ++loan_return_.windows;
     if (!solo_early_err_.empty()) return {Status::Error, solo_early_err_};
     solo_T_ = r.n_tokens;
