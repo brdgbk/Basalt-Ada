@@ -36,11 +36,17 @@ __device__ __forceinline__ void e4m3x4_f16x2(uint32_t w, uint32_t& lo, uint32_t&
         "{ .reg .b16 h0, h1; mov.b32 {h0, h1}, %2; { .reg .b32 t75_0; cvt.u32.u16 t75_0, h0; .reg .b32 t75_1;\n"
         "prmt.b32 t75_0, t75_0, 0, 0x4140; .reg .b32 t75_2; mov.b32 t75_2, 0x5C005C00; .reg .b32 t75_3, t75_4;\n"
         "and.b32 t75_3, t75_0, 0x007F007F; shl.b32 t75_3, t75_3, 7; and.b32 t75_4, t75_0, 0x00800080;\n"
-        "shl.b32 t75_4, t75_4, 8; or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2;\n"
+        "shl.b32 t75_4, t75_4, 8; or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2; { .reg .b32 t75_n; .reg .b16 t75_a, t75_b, t75_c, t75_d; .reg .pred t75_p, t75_q;\n"
+        "and.b32 t75_n, t75_0, 0x007F007F; mov.b32 {t75_a, t75_b}, t75_n; setp.eq.u16 t75_p, t75_a, 0x7F;\n"
+        "setp.eq.u16 t75_q, t75_b, 0x7F; mov.b32 {t75_c, t75_d}, t75_1; selp.b16 t75_c, 0x7FFF, t75_c, t75_p;\n"
+        "selp.b16 t75_d, 0x7FFF, t75_d, t75_q; mov.b32 t75_1, {t75_c, t75_d}; }\n"
         "mov.b32 %0, t75_1; } { .reg .b32 t75_0; cvt.u32.u16 t75_0, h1; .reg .b32 t75_1;\n"
         "prmt.b32 t75_0, t75_0, 0, 0x4140; .reg .b32 t75_2; mov.b32 t75_2, 0x5C005C00; .reg .b32 t75_3, t75_4;\n"
         "and.b32 t75_3, t75_0, 0x007F007F; shl.b32 t75_3, t75_3, 7; and.b32 t75_4, t75_0, 0x00800080;\n"
-        "shl.b32 t75_4, t75_4, 8; or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2;\n"
+        "shl.b32 t75_4, t75_4, 8; or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2; { .reg .b32 t75_n; .reg .b16 t75_a, t75_b, t75_c, t75_d; .reg .pred t75_p, t75_q;\n"
+        "and.b32 t75_n, t75_0, 0x007F007F; mov.b32 {t75_a, t75_b}, t75_n; setp.eq.u16 t75_p, t75_a, 0x7F;\n"
+        "setp.eq.u16 t75_q, t75_b, 0x7F; mov.b32 {t75_c, t75_d}, t75_1; selp.b16 t75_c, 0x7FFF, t75_c, t75_p;\n"
+        "selp.b16 t75_d, 0x7FFF, t75_d, t75_q; mov.b32 t75_1, {t75_c, t75_d}; }\n"
         "mov.b32 %1, t75_1; }}")
         : "=r"(lo), "=r"(hi) : "r"(w));
 #else

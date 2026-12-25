@@ -49,7 +49,10 @@ __device__ __forceinline__ unsigned e4m3x2_bf16x2_via_f16(unsigned x) {
         "{ .reg .b32 t75_0; cvt.u32.u16 t75_0, %1; .reg .b32 t75_1; prmt.b32 t75_0, t75_0, 0, 0x4140;\n"
         ".reg .b32 t75_2; mov.b32 t75_2, 0x5C005C00; .reg .b32 t75_3, t75_4; and.b32 t75_3, t75_0, 0x007F007F;\n"
         "shl.b32 t75_3, t75_3, 7; and.b32 t75_4, t75_0, 0x00800080; shl.b32 t75_4, t75_4, 8;\n"
-        "or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2; mov.b32 %0, t75_1; }") : "=r"(f) : "h"(v));
+        "or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2; { .reg .b32 t75_n; .reg .b16 t75_a, t75_b, t75_c, t75_d; .reg .pred t75_p, t75_q;\n"
+        "and.b32 t75_n, t75_0, 0x007F007F; mov.b32 {t75_a, t75_b}, t75_n; setp.eq.u16 t75_p, t75_a, 0x7F;\n"
+        "setp.eq.u16 t75_q, t75_b, 0x7F; mov.b32 {t75_c, t75_d}, t75_1; selp.b16 t75_c, 0x7FFF, t75_c, t75_p;\n"
+        "selp.b16 t75_d, 0x7FFF, t75_d, t75_q; mov.b32 t75_1, {t75_c, t75_d}; } mov.b32 %0, t75_1; }") : "=r"(f) : "h"(v));
     return f16x2_bf16x2(f);
 }
 
@@ -93,7 +96,10 @@ __device__ __forceinline__ unsigned e4m3x2_bf16x2(unsigned x) {
         "{ .reg .b32 t75_0; cvt.u32.u16 t75_0, %1; .reg .b32 t75_1; prmt.b32 t75_0, t75_0, 0, 0x4140;\n"
         ".reg .b32 t75_2; mov.b32 t75_2, 0x5C005C00; .reg .b32 t75_3, t75_4; and.b32 t75_3, t75_0, 0x007F007F;\n"
         "shl.b32 t75_3, t75_3, 7; and.b32 t75_4, t75_0, 0x00800080; shl.b32 t75_4, t75_4, 8;\n"
-        "or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2; .reg .b16 t75_5, t75_6;\n"
+        "or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2; { .reg .b32 t75_n; .reg .b16 t75_a, t75_b, t75_c, t75_d; .reg .pred t75_p, t75_q;\n"
+        "and.b32 t75_n, t75_0, 0x007F007F; mov.b32 {t75_a, t75_b}, t75_n; setp.eq.u16 t75_p, t75_a, 0x7F;\n"
+        "setp.eq.u16 t75_q, t75_b, 0x7F; mov.b32 {t75_c, t75_d}, t75_1; selp.b16 t75_c, 0x7FFF, t75_c, t75_p;\n"
+        "selp.b16 t75_d, 0x7FFF, t75_d, t75_q; mov.b32 t75_1, {t75_c, t75_d}; } .reg .b16 t75_5, t75_6;\n"
         ".reg .f32 t75_7, t75_8; mov.b32 {t75_5, t75_6}, t75_1; cvt.f32.f16 t75_7, t75_5;\n"
         "cvt.f32.f16 t75_8, t75_6; prmt.b32 %0, t75_7, t75_8, 0x7632; }") : "=r"(h) : "h"(v));
     return h;
