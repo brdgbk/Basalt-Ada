@@ -11,6 +11,7 @@
 //   3. --bench: the read's time (weights cold in L2) and the products' time against the bf16 ones.
 //
 //     build/hc8_parity [--bench] [--a3b]   (--a3b: Qwen4-35B-A3B's widths instead of Flash-Next's)
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/gr.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
@@ -289,7 +290,9 @@ int main(int argc, char** argv) {
         expect(ex.rel() < 5e-3, "the product against the copy in double");
         expect(eb.rel() < 5e-2, "the product against bf16");
         std::printf("  vs rounded copy in double: whole rel %.1e, sliced rel %.1e\n", exact_whole.rel(), exact_sliced.rel());
-        expect(exact_whole.rel() < 2e-5 && exact_sliced.rel() < 2e-5, "the products against the rounded copy in double");
+        // Turing: cuBLAS runs the BF16 product without BF16 tensor cores, and a slice's reduction lands near 2e-5
+        const double tol = basalt::core::kCudaCC == 75 ? 5e-5 : 2e-5;
+        expect(exact_whole.rel() < tol && exact_sliced.rel() < tol, "the products against the rounded copy in double");
         expect(sliced, "row slices");
         cudaFree(dX); cudaFree(Y0); cudaFree(Y1); cudaFree(Y2);
     }

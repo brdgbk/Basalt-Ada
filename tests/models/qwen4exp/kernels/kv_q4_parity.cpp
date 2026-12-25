@@ -370,6 +370,9 @@ int main() {
         uint8_t* d_vs_new = dalloc<uint8_t>(pool_bytes);
         std::vector<uint8_t> h_kh_ref(pool_bytes, 0), h_vh_ref(pool_bytes, 0);
         std::vector<uint8_t> h_kh_new(pool_bytes, 0), h_vh_new(pool_bytes, 0);
+        // the engine's host pools are page-locked: a card without pageable memory access (Turing) cannot write a vector
+        for (std::vector<uint8_t>* v : {&h_kh_ref, &h_vh_ref, &h_kh_new, &h_vh_new})
+            ck(cudaHostRegister(v->data(), v->size(), cudaHostRegisterMapped), "host register");
         k::KvHostPools host_ref{}, host_new{}, stage_ref{}, stage_new{};
         host_ref.k_q4 = h_kh_ref.data(); host_ref.v_q4 = h_vh_ref.data();
         host_new.k_q4 = h_kh_new.data(); host_new.v_q4 = h_vh_new.data();
@@ -398,6 +401,7 @@ int main() {
         const bool eq_vram = vram_k_ref == vram_k_new && vram_v_ref == vram_v_new;
         const bool eq_host = h_kh_ref == h_kh_new && h_vh_ref == h_vh_new;
         const bool eq_stg = stg_k_ref == stg_k_new && stg_v_ref == stg_v_new;
+        for (std::vector<uint8_t>* v : {&h_kh_ref, &h_vh_ref, &h_kh_new, &h_vh_new}) cudaHostUnregister(v->data());
         if (!eq_vram || !eq_host || !eq_stg) {
             std::fprintf(stderr, "FAIL: kv_append_fp4_bf16 differs from fwht256 + kv_append_q4 (vram=%d host=%d stage=%d)\n",
                          (int) eq_vram, (int) eq_host, (int) eq_stg);

@@ -692,8 +692,8 @@ int main(int argc, char** argv) {
     cudaGetDevice(&dev);
     cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
     cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev);
-    if (major < 8 || (major == 8 && minor < 6)) {
-        std::printf("dense_tc requires sm_86+; skipped\n");
+    if (major * 10 + minor < 75) {   // the Turing build runs dense_tc too (the split layouts)
+        std::printf("dense_tc requires sm_75+; skipped\n");
         return 77;
     }
     cudaStream_t s;

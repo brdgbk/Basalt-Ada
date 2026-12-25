@@ -4,6 +4,7 @@
 // product_add_bf16, gdn_gating_proj, attn_qk_prepare_bf16, attn_gate_e4m3 and attn_gate_bf16.  A BF16 output's row amax
 // is the largest |value| as stored.  gdn_recurrence_bf16 (E4M3 and BF16 out) rounds its conv output to BF16, so it is
 // checked close to the FP32 path, its history bitwise.
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/gdn_prompt.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
@@ -321,8 +322,9 @@ int main() {
                      all_finite_f32(q1h) && all_finite_bf16(q2h) && round_rows(q1h) == q2h && host(c1.k, cb) == host(c2.k, cb) &&
                          host(c1.v, cb) == host(c2.v, cb) && host(c1.ks, cb / 32) == host(c2.ks, cb / 32) &&
                          host(c1.vs, cb / 32) == host(c2.vs, cb / 32));
-        // the prompt attention over the cache just written, from the BF16 queries widened and as BF16
-        {
+        // the prompt attention over the cache just written, from the BF16 queries widened and as BF16 (not on Turing:
+        // its tiles take more shared memory than a block may opt into there, and the dense models' prompts do not run)
+        if (basalt::core::kCudaCC != 75) {
             std::vector<float> qw((size_t) T * NH * HD);
             for (size_t i = 0; i < qw.size(); ++i) { uint16_t b; std::memcpy(&b, &q2h[2 * i], 2); qw[i] = from_bf(b); }
             const size_t sf = k::gqa_prompt_split_floats(T, NH, 3);

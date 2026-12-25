@@ -2,7 +2,7 @@
 // form at a time, each run by one warp with its fragments laid out as the PTX ISA gives them:
 //   mma m16n8k16 f16 (f32 and f16 accumulators), m16n8k16 bf16, m16n8k8 tf32, m16n8k32 e4m3,
 //   mma m16n8k16 / m16n8k32 s8 and m16n8k32 u8 x s8,
-//   cvt.rn.f16x2.e4m3x2 over every finite code, cvt.rn.bf16x2.f32, cvt.rna.tf32.f32, max.f16x2,
+//   cvt.rn.f16x2.e4m3x2 over every code (NaN as 0x7FFF), cvt.rn.bf16x2.f32, cvt.rna.tf32.f32, max.f16x2,
 //   cp.async of 4, 8 and 16 bytes with a full, a zero and a partial src-size.
 // On sm_80 and newer the same asm statements run the native instructions, so one test checks both.  Integer products
 // and the e4m3 one are exact; f16 / bf16 products are checked against an FP32-accumulation bound; tf32 inputs round to
@@ -308,7 +308,10 @@ __global__ void k_cvt(const uint16_t* codes, uint32_t* e4m3_f16, const float* f,
         "{ .reg .b32 t75_0; cvt.u32.u16 t75_0, %1; .reg .b32 t75_1; prmt.b32 t75_0, t75_0, 0, 0x4140;\n"
         ".reg .b32 t75_2; mov.b32 t75_2, 0x5C005C00; .reg .b32 t75_3, t75_4; and.b32 t75_3, t75_0, 0x007F007F;\n"
         "shl.b32 t75_3, t75_3, 7; and.b32 t75_4, t75_0, 0x00800080; shl.b32 t75_4, t75_4, 8;\n"
-        "or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2; mov.b32 %0, t75_1; }") : "=r"(r) : "h"(c));
+        "or.b32 t75_3, t75_3, t75_4; mul.rn.f16x2 t75_1, t75_3, t75_2; { .reg .b32 t75_n; .reg .b16 t75_a, t75_b, t75_c, t75_d; .reg .pred t75_p, t75_q;\n"
+        "and.b32 t75_n, t75_0, 0x007F007F; mov.b32 {t75_a, t75_b}, t75_n; setp.eq.u16 t75_p, t75_a, 0x7F;\n"
+        "setp.eq.u16 t75_q, t75_b, 0x7F; mov.b32 {t75_c, t75_d}, t75_1; selp.b16 t75_c, 0x7FFF, t75_c, t75_p;\n"
+        "selp.b16 t75_d, 0x7FFF, t75_d, t75_q; mov.b32 t75_1, {t75_c, t75_d}; } mov.b32 %0, t75_1; }") : "=r"(r) : "h"(c));
     e4m3_f16[i] = r;
     asm volatile(BASALT_TURING_PTX("cvt.rn.bf16x2.f32 %0, %1, %2;",
         "{ .reg .b32 t75_0, t75_1; mov.b32 t75_0, %2; shr.u32 t75_1, t75_0, 16; and.b32 t75_1, t75_1, 1;\n"
@@ -525,12 +528,13 @@ int main() {
             }
         check(exact, "mma m16n8k16 s8 x s8 (exact)");
     }
-    // conversions: every pair of e4m3 codes (NaN codes left out), random floats for bf16 / tf32, random f16 pairs
+    // conversions: every pair of e4m3 codes (a NaN code gives the canonical f16 NaN 0x7FFF), random floats for bf16 / tf32,
+    // random f16 pairs
     {
         std::vector<uint16_t> codes;
         for (int lo = 0; lo < 256; ++lo)
             for (int hi = 0; hi < 256; hi += 17)
-                if ((lo & 0x7F) != 0x7F && (hi & 0x7F) != 0x7F) codes.push_back((uint16_t) (lo | (hi << 8)));
+                codes.push_back((uint16_t) (lo | (hi << 8)));
         const int n = (int) codes.size();
         std::vector<float> f(2 * n);
         std::lognormal_distribution<float> ln(0.0f, 6.0f);
@@ -550,8 +554,10 @@ int main() {
         const auto e = host(de, n), bf = host(dbf, n), tf = host(dtf, n), mx = host(dmx, n);
         bool ok_e = true, ok_bf = true, ok_tf = true, ok_mx = true;
         for (int i = 0; i < n; ++i) {
-            ok_e = ok_e && h2f((uint16_t) e[i]) == e4m3f((uint8_t) codes[i]) &&
-                   h2f((uint16_t) (e[i] >> 16)) == e4m3f((uint8_t) (codes[i] >> 8));
+            auto e4m3_ok = [&](uint16_t got, uint8_t code) {
+                return (code & 0x7F) == 0x7F ? got == 0x7FFF : h2f(got) == e4m3f(code);
+            };
+            ok_e = ok_e && e4m3_ok((uint16_t) e[i], (uint8_t) codes[i]) && e4m3_ok((uint16_t) (e[i] >> 16), (uint8_t) (codes[i] >> 8));
             const uint32_t want_bf = f2bf_rne(f[2 * i]) | ((uint32_t) f2bf_rne(f[2 * i + 1]) << 16);
             ok_bf = ok_bf && bf[i] == want_bf;
             const uint32_t want_tf = (fbits(f[2 * i]) + 0x1000u) & 0xFFFFE000u;
@@ -560,7 +566,7 @@ int main() {
             const float b0 = h2f((uint16_t) hb[i]), b1 = h2f((uint16_t) (hb[i] >> 16));
             ok_mx = ok_mx && h2f((uint16_t) mx[i]) == std::max(a0, b0) && h2f((uint16_t) (mx[i] >> 16)) == std::max(a1, b1);
         }
-        check(ok_e, "cvt.rn.f16x2.e4m3x2 (every finite code, exact)");
+        check(ok_e, "cvt.rn.f16x2.e4m3x2 (every code, exact, NaN canonical)");
         check(ok_bf, "cvt.rn.bf16x2.f32 (round to nearest even)");
         check(ok_tf, "cvt.rna.tf32.f32");
         check(ok_mx, "max.f16x2");

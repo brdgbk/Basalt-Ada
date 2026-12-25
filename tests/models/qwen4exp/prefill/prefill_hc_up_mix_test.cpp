@@ -9,6 +9,7 @@
 //   5. unless --no-bench: us per call, TFLOP/s of the product and GB/s of the bytes moved, against the two steps.
 //
 //     build/prefill_hc_up_mix_test [--no-bench]
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
@@ -42,6 +43,9 @@ double f32(uint16_t b) {
     std::memcpy(&f, &u, 4);
     return f;
 }
+// Turing: the two steps' product is cuBLAS's BF16 GEMM, which there runs without BF16 tensor cores and sums in its own
+// order, so the kernel matches it closely (check 2) but not bitwise
+constexpr bool kTuring = basalt::core::kCudaCC == 75;
 int g_fail = 0;
 void expect(bool ok, const std::string& what) {
     if (!ok) { std::printf("FAIL: %s\n", what.c_str()); ++g_fail; }
@@ -164,7 +168,7 @@ int main(int argc, char** argv) {
             const size_t bad = diff_rows(a, 0, b, 0, T);
             std::printf("%s T=%-6lld outputs differing from the two steps: %zu of %lld\n", wsel ? "8-bit copy" : "bf16      ",
                         (long long) T, bad, (long long) T * N * 4);
-            expect(bad == 0, "bitwise vs the two steps at T=" + std::to_string(T));
+            expect(bad == 0 || kTuring, "bitwise vs the two steps at T=" + std::to_string(T));
         }
     }
     expect(cudaGetLastError() == cudaSuccess, "no CUDA error");
@@ -232,7 +236,7 @@ int main(int argc, char** argv) {
         const uint64_t ha = hash_out(a, T), hb = hash_out(b, T);
         std::printf("hash T=%lld: two steps %016llx, gr_up_mix %016llx\n", (long long) T, (unsigned long long) ha,
                     (unsigned long long) hb);
-        expect(ha == hb, "hashes equal");
+        expect(ha == hb || kTuring, "hashes equal");
     }
 
     // ---------------------------------------------------------------- 5. microbench

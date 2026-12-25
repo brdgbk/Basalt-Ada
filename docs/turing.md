@@ -36,12 +36,14 @@ tools/check_turing.sh models/Qwen4-35B-A3B-NVFP4.basalt
 
 1. The system: the commit, the card, its PCIe link, the driver, CUDA, RAM and the model file.
 2. The build into `build75` (`SKIP_BUILD=1` uses it as built).
-3. `turing_ptx_test`, then `ctest -L gpu`. A failed instruction test stops the run.
+3. `turing_ptx_test`, then `ctest -L gpu` (about 17 minutes; `SKIP_TESTS=1` leaves it out). A failed instruction test
+   stops the run.
 4. `basalt doctor` on the model.
 5. The memory plan: the engine's dry run of the start (`--gpu-plan` with the model) at 8192 to 131072 cells, with int8
    KV and the MTP drafter. Each line shows what goes on the card and how many experts the cache keeps. The run takes the
    largest context whose cache keeps 90% of the experts it keeps at 8192 (`MAX_CONTEXT=N` sets it instead).
-6. A Qwen4 launch on a chat prompt with drafting off and on. Greedy output must be the same tokens both times.
+6. A Qwen4 launch on a chat prompt with verify windows of 2 and of 8 tokens (the pack needs `--spec` 2 or more).
+   Greedy output must be the same tokens both times.
 7. `basalt-bench`: the three decode fixtures and a 16384-token prompt (`PREFILL=N`), with the card's VRAM, power,
    clocks and temperature sampled every second beside it.
 
@@ -64,13 +66,28 @@ Turing lacks several instructions the Ada kernels use. `include/basalt/kernels/t
 
 A block may opt into 64 KB of shared memory on Turing (`basalt::core::kSmemOptIn`). Kernels pick fewer pipeline stages
 or smaller tiles where that is less than they ask for, and the hyper-connection read takes its encoded route at every
-window width.
+window width. A stage only overlaps a copy with the products, and the copies are synchronous here, so fewer stages
+change no sums. The verify attention stages two of a span's four tiles, the draft attention over a wide window takes
+the chunked kernel, the wide pass of the int8 head decodes one 16-row tile a block, and the decode window products
+take two stages and at most four K slices.
+
+The KV cache is int8 (the default here) or NVFP4: an FP16 cache's attention tiles do not fit, so `--kv fp16` is refused.
+
+### Tests a Turing build does not run or that fail there
+
+- Disabled (`cmake/tests_turing.cmake`): `gqa_attn_parity`, `gqa_far_parity` and `dense_kv_k8v5_parity` (the dense
+  models' prompt attention, 80 to 100 KB a block) and `exl3_gpu_parity` (the EXL3 dequantizer). Qwen4 reads neither.
+- `prefill_fp4_test` checks the FP4-rounded activations of sm_120's native product. The Ada and Turing kernel keeps
+  FP16 activations, so its A4 checks fail while its output against double passes.
+- `prefill_fused_iq_test` expects the v1 fused kernels for IQ-quantized experts, which are off on Turing.
+- Bitwise checks against cuBLAS's BF16 product or a frozen sm_89 hash take Turing's own sums: cuBLAS runs BF16 there
+  without BF16 tensor cores, and an f16 m16n8k16 runs as two k8 steps.
 
 ## Known limits
 
 - bf16 and tf32 operands lose range on sm_75: a value past +-65504 is clamped. Model activations rarely reach it, but
   the quality suite has not been run on Turing.
-- The v2 fused prompt kernels for IQ-quantized experts need more than 64 KB; the native kernels run in their place.
+- The fused prompt kernels for IQ-quantized experts need more than 64 KB; the native kernels run in their place.
 - Speed is untuned: the synchronous copies give up the copy and compute overlap that `cp.async` gave.
 - The prompt's BF16 projections run through cuBLAS. A card it runs no BF16 product on stops at start with that
   message rather than at the first prompt.

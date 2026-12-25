@@ -5,6 +5,7 @@
 // INT8, FP16 and NVFP4 pools; then the NVFP4 store check (a batch window's rows land in their own slot's 4-bit pools,
 // solo parity per slot) and a microbench line per kernel (one segment call vs one call per segment).
 //   qsa_seg_parity [iters]
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
@@ -433,6 +434,7 @@ int main(int argc, char** argv) {
                     tot ? "FAIL" : "bitwise");
     };
     for (int mode : kModes) {
+        if (mode == 0 && basalt::core::kCudaCC == 75) continue;   // Turing reads int8 and NVFP4 caches only
         if (mode == 6) {
             // every page resident (streamed packed pools have no segment stream resolve), and the layer's uploaded
             // tables carry each slot's k_q4/v_q4/kv_fp4 (solo_kv / seg_kv / the attention read them from there)

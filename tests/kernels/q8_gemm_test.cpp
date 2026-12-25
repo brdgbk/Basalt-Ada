@@ -836,8 +836,8 @@ void test_store_bf16(std::mt19937& rng) {
 
 int main(int argc, char** argv) {
     cudaDeviceProp prop{};
-    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major < 8 || (prop.major == 8 && prop.minor < 9)) {
-        std::printf("SKIP: requires Ada or newer (sm_89+)\n");
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 75) {
+        std::printf("SKIP: requires Turing or newer (sm_75+)\n");
         return 77;
     }
     std::printf("GPU: %s (sm_%d%d, %d SMs)\n", prop.name, prop.major, prop.minor, prop.multiProcessorCount);

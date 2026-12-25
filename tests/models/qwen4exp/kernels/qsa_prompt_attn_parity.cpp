@@ -23,6 +23,7 @@
 // input so the kernels produce NaN on purpose: the case must FAIL, where the max() comparisons alone would pass
 // it (both sides NaN, every difference NaN, memcmp sees identical bits).
 // Usage: qsa_prompt_attn_parity [context=32768] [queries=2048] [reps=5]
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
@@ -430,7 +431,10 @@ int main(int argc, char** argv) {
     const int reps = argc > 3 ? std::atoi(argv[3]) : 5;
     int fails = 0;
     fails += run(1, ctx, nq, reps);
-    fails += run(0, ctx, nq, reps);   // FP16 KV
+    // FP16 KV: its tiles take more shared memory than a Turing block may opt into, and there the engine reads int8 or
+    // NVFP4 KV (docs/turing.md)
+    if (basalt::core::kCudaCC != 75) fails += run(0, ctx, nq, reps);
+    else std::printf("FP16 KV: not on Turing, skipped\n");
     // NVFP4 KV: the v3 warp kernel, bounded by int8/fp16's thresholds.
     fails += run(3, ctx, nq, reps);
     fails += run(3, 1500, std::min<int64_t>(nq, 1500), reps);

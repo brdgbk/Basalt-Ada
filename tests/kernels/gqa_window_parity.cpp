@@ -22,6 +22,7 @@
 // call and the K/V bytes read once per call over that time, the sliding layer's call, and DFlash 2's window call plain
 // and wide, with its ring in L2 and out of it, at Inkling's geometry and at Qwen4's (16 / 2 heads, windows of
 // 128..2048 positions on the drafter's splits).  Exit 77 without a GPU.
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
 
@@ -230,7 +231,8 @@ int main(int argc, char** argv) {
     std::printf("gqa_window_attn: a deep window's rows bitwise their one-row windows: %s (%d of %d differ)\n",
                 place_diff || !placed ? "NO" : "yes", place_diff, placed);
     if (place_diff || !placed) ++fails;
-    const unsigned long long frozen = 0x966f4088b1f5f753ull;   // the one-tile kernel's
+    // the one-tile kernel's; Turing's own (its f16 products run as two k8 steps, which sum in another order)
+    const unsigned long long frozen = basalt::core::kCudaCC == 75 ? 0xea4ef8b981d45552ull : 0x966f4088b1f5f753ull;
     std::printf("gqa_window_attn hash: %016llx (bits against the frozen hash: %s)\n", hash, hash == frozen ? "identical" : "DIFFERENT");
     if (hash != frozen) ++fails;
     // one launch of 64 segments of 5 rows (a batched drafter's blocks at 64 slots, past the 32 segments and 64 rows a

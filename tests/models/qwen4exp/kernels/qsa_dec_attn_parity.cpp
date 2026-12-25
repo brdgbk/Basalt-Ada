@@ -1,6 +1,7 @@
 // tests/models/qwen4exp/kernels/qsa_dec_attn_parity.cpp - qsa_dec_attn against qsa_decode_attn_batch (+ native_qsa_gate_apply), bitwise,
 // on random NVFP4, INT8 and FP16 pools through a permuted page table with masked pages.
 //   qsa_dec_attn_parity [iters]
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/native_qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
@@ -47,6 +48,9 @@ struct Pools {
     int32_t* table = nullptr;
 };
 }  // namespace
+
+// Turing reads int8 and NVFP4 caches only: an FP16 chunk takes more shared memory than its block may opt into
+constexpr int kLowMode = basalt::core::kCudaCC == 75 ? 1 : 0;
 
 int main(int argc, char** argv) {
     const int iters = argc > 1 ? std::atoi(argv[1]) : 200;
@@ -279,7 +283,7 @@ int main(int argc, char** argv) {
         cudaFree(scr_new);
     };
     const int cap = (int) k::qsa_selection_width(k::kTopkMaxCells, s);
-    for (int mode = 1; mode >= 0; --mode) {
+    for (int mode = 1; mode >= kLowMode; --mode) {
         run_case(mode, cap, 1, {1}, false, true, false, "first cell");
         run_case(mode, cap, 3, {63, 64, 65}, false, true, false, "chunk edges");
         run_case(mode, cap, 3, {1250, 1251, 1252}, false, true, true, "prose window (identity)");
@@ -459,7 +463,7 @@ int main(int argc, char** argv) {
         cudaEvent_t e0, e1;
         cudaEventCreate(&e0);
         cudaEventCreate(&e1);
-        for (int mode = 1; mode >= 0; --mode) {
+        for (int mode = 1; mode >= kLowMode; --mode) {
             const k::QsaAttnPools a = pools_of(mode);
             for (int cold = 0; cold < 2; ++cold) {
                 double tot = 0;

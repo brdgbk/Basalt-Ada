@@ -223,8 +223,8 @@ int main(int argc, char** argv) {
     int major = 0, minor = 0;
     cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, 0);
     cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, 0);
-    if (major < 8 || (major == 8 && minor < 9)) {
-        std::printf("i8p_head_parity: bit planes require sm_89+ (skipped on sm_%d%d)\n", major, minor);
+    if (major * 10 + minor < 75) {   // the Turing build runs them too (its integer products as m8n8k16 steps)
+        std::printf("i8p_head_parity: bit planes require sm_75+ (skipped on sm_%d%d)\n", major, minor);
         return 77;
     }
     cudaStream_t s;
