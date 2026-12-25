@@ -1,6 +1,7 @@
 // The flags Flash-Next takes on top of the common ones.
 #include "models/qwen4exp/adapter.hpp"
 
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/flag_table.hpp"
@@ -161,7 +162,11 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
 }
 
 const model::KvFormats& kv_formats() {
-    static const model::KvFormats formats = {{"fp16"}, {"int8"}, {"nvfp4"}, {"k8v4"}, {"k8v5", true}};
+    // Turing: an FP16 cache's attention tiles take more shared memory than a block may opt into there (64 KB), so int8
+    // is the default and FP16 is not offered (docs/turing.md)
+    static const model::KvFormats formats = basalt::core::kCudaCC == 75
+        ? model::KvFormats{{"int8"}, {"nvfp4"}, {"k8v4"}, {"k8v5", true}}
+        : model::KvFormats{{"fp16"}, {"int8"}, {"nvfp4"}, {"k8v4"}, {"k8v5", true}};
     return formats;
 }
 

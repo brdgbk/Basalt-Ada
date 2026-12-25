@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <mutex>
 #include "basalt/kernels/turing_ptx.cuh"
+#include "basalt/core/cuda_cc.hpp"
 
 namespace basalt::kernels {
 namespace {
@@ -520,16 +521,21 @@ __global__ void __launch_bounds__(v_warps(BPR) * WARP) q6k_vscore_wide_kernel(co
 // ncols <= kQ6kVheadMaxCols); whenever another scan step could overflow the list, and at the end of each slab, the
 // block's warps rescore the list, a warp per (row, column).  Every listed row is rescored whatever the count, so a
 // column's rows are the same bits at every window width.
+// the columns a rescoring block stages at once: eight, four where eight do not fit a block's shared memory (Turing at
+// 5120 inputs); every listed row is rescored on its own, so the slab changes no row's bits
+template <int BPR>
+constexpr int v_slab = (size_t) 8 * v_xblk(BPR) * 8 * sizeof(int2) + VLIST * sizeof(uint32_t) <= (size_t) basalt::core::kSmemOptIn ? 8 : 4;
 template <int BPR>
 __global__ void __launch_bounds__(VRESCORE) q6k_vrescore_kernel(const Q6KBlock* __restrict__ w,
                                                                 const Q81Block* __restrict__ x, float* __restrict__ y,
                                                                 int n_out, int ncols, const VScratch* __restrict__ vs,
                                                                 const int* __restrict__ col_from) {
     constexpr int XBLK = v_xblk(BPR);
-    const int slab_max = ncols < 8 ? ncols : 8;
+    constexpr int SLAB = v_slab<BPR>;
+    const int slab_max = ncols < SLAB ? ncols : SLAB;
     extern __shared__ __align__(16) int2 xv[];   // up to 8 columns' q8_1 values, then the block's list
     uint32_t* list = reinterpret_cast<uint32_t*>(xv + (size_t) slab_max * XBLK * 8);
-    __shared__ float thr[8];
+    __shared__ float thr[SLAB];
     __shared__ unsigned count;
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
     pdl_wait();
@@ -538,8 +544,8 @@ __global__ void __launch_bounds__(VRESCORE) q6k_vrescore_kernel(const Q6KBlock* 
     if (cf >= ncols) return;
     const int n4 = n_out / 4;
     constexpr int step = VRESCORE;
-    for (int c0 = (cf / 8) * 8; c0 < ncols; c0 += 8) {
-        const int sc = min(8, ncols - c0);
+    for (int c0 = (cf / SLAB) * SLAB; c0 < ncols; c0 += SLAB) {
+        const int sc = min(SLAB, ncols - c0);
         const int sc_from = max(0, cf - c0);
         for (int i = tid; i < sc * XBLK * 8; i += blockDim.x) {
             const int b = c0 * XBLK + i / 8, pos = i % 8;
@@ -678,7 +684,7 @@ void vhead_dispatch(const void* proxy, const void* weights, const void* x_q8_1, 
         if (!ready[dev].load(std::memory_order_relaxed)) {
             cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev);
             const cudaError_t ae = cudaFuncSetAttribute(
-                q6k_vrescore_kernel<BPR>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) vrescore_smem<BPR>(8));
+                q6k_vrescore_kernel<BPR>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) vrescore_smem<BPR>(v_slab<BPR>));
             const cudaError_t we = cudaFuncSetAttribute(
                 q6k_vscore_wide_kernel<BPR>, cudaFuncAttributeMaxDynamicSharedMemorySize,
                 (int) vscore_wide_smem<BPR>(kQ6kVheadMaxCols));
@@ -708,7 +714,7 @@ void vhead_dispatch(const void* proxy, const void* weights, const void* x_q8_1, 
         case 8: vscore_launch<BPR, 8>(proxy, x_q8_1, y, n_out, vs, col_from, s); break;
         default: vscore_wide_launch<BPR>(proxy, x_q8_1, y, n_out, ncols, vs, col_from, s); break;
     }
-    const int slab_max = ncols < 8 ? ncols : 8;
+    const int slab_max = ncols < v_slab<BPR> ? ncols : v_slab<BPR>;
     launch_pdl(q6k_vrescore_kernel<BPR>, dim3((unsigned) sms[dev]), dim3(VRESCORE), vrescore_smem<BPR>(slab_max), s,
                (const Q6KBlock*) weights, (const Q81Block*) x_q8_1, y, n_out, ncols, (const VScratch*) vs, col_from);
 }

@@ -37,7 +37,9 @@ int max_draft_chunks(int64_t cap) {
 namespace Q4_NS {
 
 bool qsa_dec_attn_supported(const QsaAttnPools& pools, const QsaShapes& s) {
-    return s.head_dim == HD && s.n_head == (int64_t) G * s.n_head_kv && kv_mode_of(pools) >= 0 &&
+    // an FP16 chunk is two 64-cell rows of 512 bytes, more than a Turing block may opt into: there it takes int8 or NVFP4
+    const bool fits = kv_mode_of(pools) != 0 || sizeof(ChunkSmem<0>) <= (size_t) basalt::core::kSmemOptIn;
+    return s.head_dim == HD && s.n_head == (int64_t) G * s.n_head_kv && kv_mode_of(pools) >= 0 && fits &&
            pools.page_table != nullptr;
 }
 
@@ -76,7 +78,8 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
         constexpr size_t bytes = sizeof(ChunkSmem<6>);
         opt_in<6>(attn_chunk_v2<6, false>, bytes);
         launch_pdl(attn_chunk_v2<6, false>, grid, dim3(THREADS), bytes, st, a);
-    } else if (mode == 1 && n_q == 1 && cap >= 8192) {   // the draft layer's wide window (verify's cap is a few thousand cells)
+    } else if (mode == 1 && n_q == 1 && cap >= 8192 && sizeof(DSmem) <= (size_t) basalt::core::kSmemOptIn) {
+        // the draft layer's wide window (verify's cap is a few thousand cells); Turing runs it through the chunks
         a.chunk = 0;
         a.n_chunks = max_draft_chunks(cap);
         constexpr size_t bytes = sizeof(DSmem);

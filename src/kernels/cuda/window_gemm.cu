@@ -263,7 +263,8 @@ int resident(const Kernel& k) {
 int f8_warps(const Call& c) {
     int64_t tiles = 0;
     for (int i = 0; i < c.n; ++i) tiles += (c.m[i].rows + 15) / 16;
-    if (c.K % 512 == 0 && tiles < 512) return 8;
+    // eight slices' partials of a 64-row window take 72 KB, more than a Turing block may opt into: four there
+    if (c.K % 512 == 0 && tiles < 512) return BASALT_CUDA_CC == 75 ? 4 : 8;
     return c.K % 256 == 0 ? 4 : 2;
 }
 

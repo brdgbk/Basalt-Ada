@@ -5,7 +5,8 @@
 
 namespace basalt::kernels::wgemm::detail {
 namespace {
-constexpr int F = (int) Format::Nvfp4, CH = 256, ST = 4, MW = 1;
+// four stages, two on Turing, whose block may take 64 KB of shared memory: the stages change the overlap, not the sums
+constexpr int F = (int) Format::Nvfp4, CH = 256, ST = BASALT_CUDA_CC == 75 ? 2 : 4, MW = 1;
 }
 
 // the planning kernels: their rows and residency set a call's slices; every window runs the wide kernels below

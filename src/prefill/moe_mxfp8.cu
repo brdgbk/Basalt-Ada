@@ -22,14 +22,14 @@ constexpr int kBT = kBlockTiles * kTileTokens;   // 128 tokens per CTA
 constexpr int kBR = 128;                         // 128 weight rows per CTA (64 gate + 64 up for SWIGLU)
 constexpr int kBK = 128;                         // 128 K per stage (= 1 block_mxfp8 = 4 x k32 MMA)
 constexpr int kThreads = 256;                    // 8 warps: 2 (tokens) x 4 (weight rows)
-constexpr int kNS = 2;                           // double-buffered cp.async stages
+constexpr int kNS = BASALT_CUDA_CC == 75 ? 1 : 2;   // double-buffered cp.async stages; one on Turing (64 KB a block)
 constexpr int kBlockBytes = 132;                 // sizeof(block_mxfp8): 4 UE8M0 + 128 E4M3
 constexpr int kBRowStride = 144;                 // 16B-aligned staging per weight row (covers pad <= 12 + 132)
 constexpr int kACodeBytes = kBT * kBK;           // 16384 B
 constexpr int kAScaleBytes = kBT * 4;            // 512 B (1 uint32_t = 4 UE8M0 per row)
 constexpr int kAStage = kACodeBytes + kAScaleBytes;
 constexpr int kBStage = kBR * kBRowStride;       // 18432 B
-constexpr int kSmemBytes = kNS * (kAStage + kBStage);   // 70656 B (< 99 KiB)
+constexpr int kSmemBytes = kNS * (kAStage + kBStage);   // 70656 B (< 99 KiB), 35328 B on Turing
 // MXFP4 weights (ggml block_mxfp4: a UE8M0 scale, then 16 bytes of E2M1 pairs, value j low nibble of byte j and value
 // j + 16 its high nibble): a stage's 4 blocks a row land raw, and the MMA takes them as E2M1 (kind::mxf8f6f4 with B
 // in E2M1, a code in bits 5..2 of its byte): the k32 step's b0 (values 4t..4t+3) and b1 (values 16+4t..16+4t+3) are the

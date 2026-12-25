@@ -18,6 +18,7 @@
 #include <mutex>
 #include "basalt/log.hpp"
 #include "basalt/kernels/turing_ptx.cuh"
+#include "basalt/core/cuda_cc.hpp"
 
 namespace basalt::kernels {
 namespace {
@@ -227,12 +228,15 @@ __global__ void __launch_bounds__(WPB * WARP) q80p_rows_kernel(const uint8_t* __
 // stay live).  The MMA's k slots hold a quarter of the block for each lane group t: slot 4t.. the values 8t..8t+3 and slot
 // 16 + 4t.. the values 8t+4..8t+7, on both sides, so a fragment is two aligned 8-byte reads of a decoded row and of a
 // column's codes.  The tiles of a warp share a column group's fragments.
-constexpr int kWideWarps = 8, kWideMt = 2;
+constexpr int kWideWarps = 8;
 constexpr int kWideFrom = 6;   // q80p_mmvq runs windows of this many columns or more on the wide pass (the same bits)
 template <int NB>
 constexpr int kTileStride = 32 * NB + 32;   // bytes of a decoded row: padded so a half warp's 8-byte reads hit 32 banks
+// two row tiles a block, one where two do not fit a block's shared memory (Turing); a row's sums do not depend on it
 template <int NB>
-constexpr size_t kWideSmem = (size_t) kWideMt * 16 * (kTileStride<NB> + 4 * NB);   // the rows' codes, then their scales
+constexpr int kWideMtOf = (size_t) 2 * 16 * (kTileStride<NB> + 4 * NB) <= (size_t) basalt::core::kSmemOptIn ? 2 : 1;
+template <int NB>
+constexpr size_t kWideSmem = (size_t) kWideMtOf<NB> * 16 * (kTileStride<NB> + 4 * NB);   // the rows' codes, then their scales
 
 __device__ __forceinline__ void mma_s8(int (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0,
                                        uint32_t b1) {
@@ -253,6 +257,7 @@ __global__ void __launch_bounds__(kWideWarps * WARP) q80p_wide_kernel(const uint
                                                                     const Q81Block* x,
                                                                     float* __restrict__ y, int n_out, int ncols) {
     extern __shared__ __align__(16) uint8_t sm[];
+    constexpr int kWideMt = kWideMtOf<NB>;
     constexpr int ROWS = kWideMt * 16, NT = kWideWarps * WARP;
     constexpr size_t RB = q80p::row_bytes(NB);
     float* const dw = reinterpret_cast<float*>(sm + (size_t) ROWS * kTileStride<NB>);
@@ -355,7 +360,7 @@ void launch_wide(const void* w, const void* x, float* y, int n_out, int ncols, c
             set[dev].store(true, std::memory_order_release);
         }
     }
-    constexpr int ROWS = kWideMt * 16;
+    constexpr int ROWS = kWideMtOf<NB> * 16;
     const int g = std::min(grid[dev], (n_out + ROWS - 1) / ROWS);
     launch_pdl(q80p_wide_kernel<NB>, dim3((unsigned) g), dim3(kWideWarps * WARP), kWideSmem<NB>, s, (const uint8_t*) w,
                (const Q81Block*) x, y, n_out, ncols);

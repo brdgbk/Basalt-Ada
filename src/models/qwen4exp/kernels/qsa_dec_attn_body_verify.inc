@@ -501,14 +501,16 @@ template <int KIND> void opt_in_merge(void (*kernel)(AttnArgs), size_t bytes) {
 // The launch shapes (a row's arithmetic is the same in each): a one-row call takes one row a block with six helper warps
 // and all four tiles of a span staged at once; a wider call two rows a block (one sequence's whole-prefix rows share
 // the tiles), one tile staged ahead.
-constexpr int VNW_ONE = 8, VSTG_ONE = 4;
+// Turing (64 KB a block) stages two of the INT8 tiles ahead: a row's arithmetic does not depend on the staging.
+constexpr int VNW_ONE = 8;
+template <bool FP4> constexpr int vstg_one = sizeof(VSmemOf<4, FP4>) <= (size_t) basalt::core::kSmemOptIn ? 4 : 2;
 constexpr int VRP_WIDE = 2, VNW_WIDE = 2 * VRP_WIDE, VSTG_WIDE = 1;
 template <bool SEG, bool FP4 = false> void verify_attn_launch(AttnArgs a, int n_rows, cudaStream_t st, void* merge_after) {
     a.n_chunks = v_spans(a.cap);
     const dim3 grid((unsigned) v_spans(a.cap), (unsigned) a.n_kv_heads, (unsigned) n_rows);
     if (n_rows == 1) {
-        constexpr auto k = verify_attn<1, VNW_ONE, VSTG_ONE, SEG, FP4>;
-        constexpr size_t bytes = sizeof(VSmemOf<VSTG_ONE, FP4>);
+        constexpr auto k = verify_attn<1, VNW_ONE, vstg_one<FP4>, SEG, FP4>;
+        constexpr size_t bytes = sizeof(VSmemOf<vstg_one<FP4>, FP4>);
         opt_in_merge<(FP4 ? 8 : 4) + SEG>(k, bytes);
         launch_pdl(k, grid, dim3(32 * VNW_ONE), bytes, st, a);
     } else {

@@ -26,6 +26,7 @@ using ushort = unsigned short;
 
 #include "basalt/models/qwen4exp/shape.hpp"
 #include "basalt/kernels/turing_ptx.cuh"
+#include "basalt/core/cuda_cc.hpp"
 
 namespace basalt::kernels {
 using models::qwen4exp::kFlash;

@@ -6,7 +6,8 @@
 
 namespace basalt::kernels::wgemm::detail {
 namespace {
-constexpr int RS = 64, CH = 128, ST = 4, MW = 1;
+// four stages, two on Turing, whose block may take 64 KB of shared memory: the stages change the overlap, not the sums
+constexpr int RS = 64, CH = 128, ST = BASALT_CUDA_CC == 75 ? 2 : 4, MW = 1;
 }
 
 template <int KW, int NT> Kernel make_sliced() {
