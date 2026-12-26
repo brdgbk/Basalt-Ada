@@ -481,8 +481,10 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             basalt::log::warn("basalt generate", "PCIe probe failed -> pcie_frac default %.2f", base);
         }
     }
-    // a server on one card: the adaptive round's swaps follow the probed link (their copies share it with the windows)
-    if (o.serve && !o.adapt_swaps_given && !(o.peer_device >= 1 || split_mode) && main_link_gbps > 0.0) {
+    // one card: the adaptive round's swaps follow the probed link (their copies share it with the windows). A one-shot
+    // run waits for a round's copies before its next window, so on a slow link the full count would cost it more than
+    // the server, which stages them.
+    if (!o.adapt_swaps_given && !(o.peer_device >= 1 || split_mode) && main_link_gbps > 0.0) {
         const int swaps = adapt_swaps_for_gbps(main_link_gbps, o.adapt_swaps, 8);
         if (swaps != o.adapt_swaps)
             basalt::log::info("basalt generate", "adaptive tier: at most %d swaps a round (%.1f GB/s link)", swaps, main_link_gbps);
