@@ -111,6 +111,10 @@ bool parse_args(int argc, char** argv, Options& o, std::string& err) {
             const std::string v = next("--seed");
             if (!all_digits(v.c_str()) || std::strtoull(v.c_str(), nullptr, 10) == 0) { err = "--seed needs an integer >= 1"; return false; }
             o.seed = std::strtoull(v.c_str(), nullptr, 10);
+        } else if (a == "--max-reply") {
+            const std::string v = next("--max-reply");
+            if (!all_digits(v.c_str()) || std::strtoll(v.c_str(), nullptr, 10) == 0) { err = "--max-reply needs an integer >= 1"; return false; }
+            o.max_reply = std::strtoll(v.c_str(), nullptr, 10);
         } else if (a == "--kld-t") { o.kld_t = std::atoi(next("--kld-t").c_str()); o.quality_mod_set = true; }
         else if (a == "--smoke") { o.smoke = true; o.quality_mod_set = true; }
         else if (a == "--quality-top") { o.quality_top = std::atoi(next("--quality-top").c_str()); o.quality_mod_set = true; }
@@ -170,7 +174,7 @@ bool parse_args(int argc, char** argv, Options& o, std::string& err) {
                         : !o.config.empty() ? "--config"
                         : o.quality ? "--quality" : o.kld ? "--kld" : o.quality_mod_set ? "--quality / --kld options"
                         : !o.spec.empty() ? "--spec" : !o.engine.empty() ? "--engine"
-                        : o.seed ? "--seed" : o.no_windows ? "--no-windows"
+                        : o.seed ? "--seed" : o.max_reply ? "--max-reply" : o.no_windows ? "--no-windows"
                         : o.format != "md" ? "-o" : nullptr;   // engine flags (--set, others) are refused in main, which can ask the engine
         if (bad != nullptr) {
             err = std::string("--community runs the fixed preset: ") + bad + " would make the row incomparable";

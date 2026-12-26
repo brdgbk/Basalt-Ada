@@ -149,7 +149,8 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
 
     std::string rep;
     if (o.format == "md" && do_perf) {
-        rep += fmt("basalt-bench  build %s  power limit %s%s\n\n", BASALT_BENCH_GIT, power.c_str(), lossy.empty() ? "" : "  LOSSY");
+        rep += fmt("basalt-bench  build %s  power limit %s%s%s\n\n", BASALT_BENCH_GIT, power.c_str(), lossy.empty() ? "" : "  LOSSY",
+                   o.max_reply > 0 ? fmt("  replies of at most %lld tokens", o.max_reply).c_str() : "");
         std::vector<std::array<std::string, 4>> cells;
         cells.push_back({"test", "t/s", "accept %", "draft len"});
         for (const Row& r : rows) {

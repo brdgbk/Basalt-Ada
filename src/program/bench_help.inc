@@ -23,7 +23,9 @@
     "  --kld-t T          tokens per verify window in the wikitext KLD gate (default 3)\n" \
     "  --seed N           sampling seed (N >= 1) sent with every decode request, so the sampled fixtures\n" \
     "                     (conv, prose) give the same text on every run; without it each request is seeded\n" \
-    "                     from the clock\n"
+    "                     from the clock\n" \
+    "  --max-reply N      at most N new tokens a decode fixture (a fixture whose own limit is lower keeps it), to\n" \
+    "                     time short replies; the fixtures still run in their order\n"
 #define BASALT_BENCH_HELP_COMMUNITY \
     "  --community        the fixed preset \"community-1\" for the public benchmark table: the three decode\n" \
     "                     fixtures, a 16384-token prefill and a 65536-token prefill, once each, with int8 KV cache\n" \

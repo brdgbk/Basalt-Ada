@@ -276,7 +276,8 @@ std::optional<int> bench_performance(const Options& o, const std::string& work, 
                     keys += " grammar=";
                     keys += kDecode[i].grammar;
                 }
-                if (!eng.request(keys, kDecode[i].max_new, decode_ids[i], r.d)) {
+                const long long max_new = o.max_reply > 0 ? std::min(o.max_reply, kDecode[i].max_new) : kDecode[i].max_new;
+                if (!eng.request(keys, max_new, decode_ids[i], r.d)) {
                     basalt::log::error("basalt-bench", "%s (run %d): %s", r.name.c_str(), run, r.d.err.c_str());
                     failed = true;
                     break;
