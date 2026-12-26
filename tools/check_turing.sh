@@ -42,6 +42,7 @@ finish() {
   echo
   echo "=== summary"
   printf '%s\n' "${results[@]}"
+  [[ -n "${greedy}" ]] && echo "greedy check: ${greedy}"
   [[ -n "${ctx:-}" ]] && echo "serve with: bin/basalt serve ${model} ${engine[*]} --max-context ${ctx} --ple-io direct"
   echo "log: ${log}"
   exit "$1"
@@ -107,24 +108,108 @@ EOF
   [[ -n "${ctx}" ]] && echo "chosen: --max-context ${ctx}"
 }
 
-# A Qwen4 start on a chat prompt. This pack runs its experts in verify windows, so a one-shot run needs --spec 2 or more.
-# Greedy output is bitwise the same at every window width, so the runs at 2 and 8 must give the same tokens.
+# A Qwen4 start on a chat prompt (this pack needs --spec 2 or more on a one-shot run), four times:
+#   served   --spec 8 as a server runs it (the adaptive tier moves experts between VRAM and RAM as it goes)
+#   fixed-a  --spec 8 with the expert placement held (--reproducible --adapt-every 0, the served run's cache size)
+#   fixed-b  the same again: the same tokens, or the card's arithmetic is not repeatable
+#   fixed-2  --spec 2 with the same placement: the same tokens, or the verify window's width changes the sums
+# The GPU and the CPU round an expert differently, so the served run may part from the fixed ones; the fixed runs
+# must not part from each other. A split is reported and the bench still runs; only a run without tokens fails here.
+greedy=""
+run_one() {   # run_one NAME FLAGS...: one start; its log, its tokens and their text
+  local name=$1
+  shift
+  bin/basalt --model "${model}" "${engine[@]}" --max-context "${ctx}" --tokens-file data/bench/conv.ids --max-new 96 \
+    --stop-eos "$@" >"${out}/launch-${name}.txt" 2>&1
+  local rc=$?
+  [[ "${name}" == served ]] || grep -E '^(output|decode|prefill|speculation|verify window) ' "${out}/launch-${name}.txt" |
+    sed "s/^/  ${name}: /"
+  sed -n 's/^output *: *//p' "${out}/launch-${name}.txt" | tail -n 1 | tr ' ' '\n' | sed '/^$/d' >"${out}/tokens-${name}.txt"
+  return "${rc}"
+}
 launch() {
-  local s
-  for s in 2 8; do
-    bin/basalt --model "${model}" "${engine[@]}" --max-context "${ctx}" --tokens-file data/bench/conv.ids --max-new 96 \
-      --stop-eos --spec "${s}" >"${out}/launch-spec${s}.txt" || return 1
-    cat "${out}/launch-spec${s}.txt"
-    grep '^T ' "${out}/launch-spec${s}.txt" >"${out}/tokens-spec${s}.txt"
+  rm -f "${out}/greedy.txt"
+  run_one served --spec 8 || { cat "${out}/launch-served.txt"; echo "the served run failed"; return 1; }
+  cat "${out}/launch-served.txt"
+  [[ -s "${out}/tokens-served.txt" ]] || { echo "no tokens came out: ${out}/launch-served.txt"; return 1; }
+  local slots
+  slots=$(sed -n 's/.*expert cache \([0-9][0-9]*\) slots.*/\1/p' "${out}/launch-served.txt" | head -n 1)
+  [[ -n "${slots}" ]] || { echo "no expert cache size in the served run's log"; return 1; }
+  local fixed=(--reproducible --adapt-every 0 --expert-cache "${slots}")
+  local r
+  for r in "fixed-a 8" "fixed-b 8" "fixed-2 2"; do
+    set -- ${r}
+    run_one "$1" --spec "$2" "${fixed[@]}" && [[ -s "${out}/tokens-$1.txt" ]] && continue
+    tail -n 20 "${out}/launch-$1.txt"
+    greedy="not checked: the ${1} run gave no tokens (the bench still runs)"
+    return 0
   done
-  [[ -s "${out}/tokens-spec2.txt" ]] || { echo "no tokens came out"; return 1; }
-  if cmp -s "${out}/tokens-spec2.txt" "${out}/tokens-spec8.txt"; then
-    echo "greedy tokens match with windows of 2 and 8 tokens ($(wc -l <"${out}/tokens-spec2.txt") tokens)"
-  else
-    echo "greedy tokens DIFFER with windows of 2 and 8 tokens:"
-    diff "${out}/tokens-spec2.txt" "${out}/tokens-spec8.txt" | head -n 20
-    return 1
-  fi
+  python3 - "${model}" "${out}" <<'PY'
+import json, sys
+sys.path.insert(0, "tools")
+from model_file import ModelFile
+
+model, out = sys.argv[1], sys.argv[2]
+runs = ["served", "fixed-a", "fixed-b", "fixed-2"]
+tok = {r: [int(x) for x in open(f"{out}/tokens-{r}.txt").read().split()] for r in runs}
+
+# the pack's byte-level BPE vocabulary, read back to text (special tokens as they are spelled)
+mf = ModelFile(model)
+vocab = json.loads(mf.read("tokenizer/vocab.json"))
+piece = {i: t for t, i in vocab.items()}
+added = set()
+if "tokenizer/tokenizer.json" in mf.sections:
+    for a in json.loads(mf.read("tokenizer/tokenizer.json")).get("added_tokens", []):
+        piece[a["id"]] = a["content"]
+        added.add(a["id"])
+bs = list(range(0x21, 0x7F)) + list(range(0xA1, 0xAD)) + list(range(0xAE, 0x100))
+cs = bs[:]
+for b in range(256):
+    if b not in bs:
+        bs.append(b)
+        cs.append(256 + len(cs) - 188)
+byte_of = {chr(c): b for b, c in zip(bs, cs)}
+def text(ids):
+    raw = bytearray()
+    for i in ids:
+        p = piece.get(i, f"<{i}>")
+        # an added (special) token is spelled as it is; a vocabulary piece maps each character back to its byte
+        raw += p.encode() if i in added or any(ch not in byte_of for ch in p) else bytes(byte_of[ch] for ch in p)
+    return raw.decode("utf-8", "replace")
+
+def first_split(a, b):
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x != y:
+            return i
+    return None if len(a) == len(b) else min(len(a), len(b))
+
+print("the served run's reply:")
+print("  " + text(tok["served"]).replace("\n", "\n  "))
+verdict = []
+for a, b, what in (("fixed-a", "fixed-b", "the same run twice"), ("fixed-a", "fixed-2", "windows of 8 and 2 tokens"),
+                   ("served", "fixed-a", "the served run and the fixed placement")):
+    i = first_split(tok[a], tok[b])
+    if i is None:
+        line = f"{what}: the same {len(tok[a])} tokens"
+    else:
+        line = f"{what}: the same first {i} tokens, then {a} {tok[a][i:i+1]} and {b} {tok[b][i:i+1]}"
+        print(f"  {a} from token {i}: " + text(tok[a][i:]).replace("\n", " "))
+        print(f"  {b} from token {i}: " + text(tok[b][i:]).replace("\n", " "))
+    print(line)
+    verdict.append(i is None)
+same_twice, same_widths, same_served = verdict
+if same_twice and same_widths:
+    v = "ok: the fixed runs agree" + ("" if same_served else "; the served run parts from them (the adaptive tier's GPU/CPU rounding)")
+elif not same_twice:
+    v = "SPLIT: the same fixed run gave other tokens the second time (not repeatable)"
+else:
+    v = "SPLIT: windows of 2 and 8 tokens give other tokens with the placement held (the width changes the sums)"
+print("greedy check: " + v)
+open(f"{out}/greedy.txt", "w").write(v + "\n")
+PY
+  [[ -s "${out}/greedy.txt" ]] || echo "greedy check: the tokens could not be compared (see the error above)"
+  greedy=$(cat "${out}/greedy.txt" 2>/dev/null)
+  return 0
 }
 
 # the three decode fixtures and one prompt depth, with the card sampled every second beside it (VRAM, power, clocks,

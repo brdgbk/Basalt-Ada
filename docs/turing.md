@@ -42,8 +42,13 @@ tools/check_turing.sh models/Qwen4-35B-A3B-NVFP4.basalt
 5. The memory plan: the engine's dry run of the start (`--gpu-plan` with the model) at 8192 to 131072 cells, with int8
    KV and the MTP drafter. Each line shows what goes on the card and how many experts the cache keeps. The run takes the
    largest context whose cache keeps 90% of the experts it keeps at 8192 (`MAX_CONTEXT=N` sets it instead).
-6. A Qwen4 launch on a chat prompt with verify windows of 2 and of 8 tokens (the pack needs `--spec` 2 or more).
-   Greedy output must be the same tokens both times.
+6. Four Qwen4 starts on a chat prompt (the pack needs `--spec` 2 or more): one as a server runs it (`--spec 8`), then
+   three with the expert placement held (`--reproducible --adapt-every 0` and the first run's cache size): `--spec 8`
+   twice and `--spec 2` once. The step prints the first run's reply as text and, for each pair, the first token where
+   they part. The held runs must agree: a second run that differs means the card's sums do not repeat, and windows of
+   2 and 8 that differ mean the window width changes them. The first run may part from them, because the GPU and the
+   CPU round an expert differently and its adaptive tier moves experts between them. A split shows in the summary as
+   `greedy check: SPLIT ...` and the bench still runs; only a start without tokens fails the step.
 7. `basalt-bench`: the three decode fixtures and a 16384-token prompt (`PREFILL=N`), with the card's VRAM, power,
    clocks and temperature sampled every second beside it.
 
