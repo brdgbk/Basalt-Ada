@@ -54,6 +54,20 @@ tools/check_turing.sh models/Qwen4-35B-A3B-NVFP4.basalt
 
 The summary lists each step as ok or failed and the `basalt serve` line with the chosen settings.
 
+## Speed
+
+`tools/turing_speed.sh MODEL.basalt` times the settings the speed work compares and ends with one summary
+(about 15 minutes; `REPS`, `LONG_REPS` and `MAX_CONTEXT` change it).
+
+- **oneshot:** a 96-token start, twice each way. `link` is the default: an adaptive round swaps at most what the probed
+  link carries beside a window (8 on a 2.9 GB/s eGPU). `full` is 96 a round, the one-shot default before; a one-shot
+  run waits for each round's copies, so on a slow link `full` loses most of its rate to them. `off` holds the cache.
+- **short:** the server's replies cut at 96 tokens (`basalt-bench --max-reply 96`), the same three ways. The server
+  already scaled its swaps to the link, so `link` and `off` should be close.
+- **long:** the full fixtures, by default, with the swaps off and at `--max-context 32768`.
+- **stages:** one server run with `--profile --decode-timing`, and the decode window's GPU stages from the engine's
+  log. The stamps between stages slow it, so its rates are not the ones above.
+
 ## How the kernels run on sm_75
 
 Turing lacks several instructions the Ada kernels use. `include/basalt/kernels/turing_ptx.cuh` defines
