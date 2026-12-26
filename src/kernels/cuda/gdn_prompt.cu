@@ -64,9 +64,11 @@ __device__ __forceinline__ uint32_t pack_bf16x2(float lo, float hi) {
     uint32_t out;
     asm(BASALT_TURING_PTX("cvt.rn.bf16x2.f32 %0, %1, %2;\n",
         "{ .reg .b32 t75_0, t75_1; mov.b32 t75_0, %2; shr.u32 t75_1, t75_0, 16; and.b32 t75_1, t75_1, 1;\n"
-        "add.u32 t75_1, t75_1, 0x7FFF; add.u32 t75_0, t75_0, t75_1; .reg .b32 t75_2, t75_3; mov.b32 t75_2, %1;\n"
+        "add.u32 t75_1, t75_1, 0x7FFF; { .reg .b32 t75_na; .reg .pred t75_pa; and.b32 t75_na, t75_0, 0x7FFFFFFF; setp.gt.u32 t75_pa, t75_na, 0x7F800000;\n"
+        "add.u32 t75_0, t75_0, t75_1; selp.b32 t75_0, 0x7FFF0000, t75_0, t75_pa; } .reg .b32 t75_2, t75_3; mov.b32 t75_2, %1;\n"
         "shr.u32 t75_3, t75_2, 16; and.b32 t75_3, t75_3, 1; add.u32 t75_3, t75_3, 0x7FFF;\n"
-        "add.u32 t75_2, t75_2, t75_3; prmt.b32 %0, t75_0, t75_2, 0x7632; }") : "=r"(out) : "r"(__float_as_uint(hi)), "r"(__float_as_uint(lo)));
+        "{ .reg .b32 t75_nb; .reg .pred t75_pb; and.b32 t75_nb, t75_2, 0x7FFFFFFF; setp.gt.u32 t75_pb, t75_nb, 0x7F800000;\n"
+        "add.u32 t75_2, t75_2, t75_3; selp.b32 t75_2, 0x7FFF0000, t75_2, t75_pb; } prmt.b32 %0, t75_0, t75_2, 0x7632; }") : "=r"(out) : "r"(__float_as_uint(hi)), "r"(__float_as_uint(lo)));
     return out;
 }
 __device__ __forceinline__ void ldsm_x2(unsigned& r0, unsigned& r1, unsigned a) {

@@ -154,7 +154,8 @@ constexpr int TC_KS = IDX_DIM + 4;               // key row stride
 __device__ __forceinline__ uint32_t tf32_hi(float x) {
     uint32_t r;
     asm(BASALT_TURING_PTX("cvt.rna.tf32.f32 %0, %1;",
-        "{ .reg .b32 t75_0; mov.b32 t75_0, %1; add.u32 t75_0, t75_0, 0x1000; and.b32 %0, t75_0, 0xFFFFE000; }") : "=r"(r) : "f"(x));
+        "{ .reg .b32 t75_0; mov.b32 t75_0, %1; { .reg .b32 t75_nt; .reg .pred t75_pt; and.b32 t75_nt, t75_0, 0x7FFFFFFF; setp.gt.u32 t75_pt, t75_nt, 0x7F800000;\n"
+        "add.u32 t75_0, t75_0, 0x1000; selp.b32 t75_0, 0x7FFFFFFF, t75_0, t75_pt; } and.b32 %0, t75_0, 0xFFFFE000; }") : "=r"(r) : "f"(x));
     return r;
 }
 __device__ __forceinline__ void mma_tf32(float* c, const uint32_t* a, const uint32_t* b) {
@@ -307,9 +308,11 @@ __device__ __forceinline__ uint32_t bf2(float lo, float hi) {
     uint32_t r;
     asm(BASALT_TURING_PTX("cvt.rn.bf16x2.f32 %0, %1, %2;",
         "{ .reg .b32 t75_0, t75_1; mov.b32 t75_0, %2; shr.u32 t75_1, t75_0, 16; and.b32 t75_1, t75_1, 1;\n"
-        "add.u32 t75_1, t75_1, 0x7FFF; add.u32 t75_0, t75_0, t75_1; .reg .b32 t75_2, t75_3; mov.b32 t75_2, %1;\n"
+        "add.u32 t75_1, t75_1, 0x7FFF; { .reg .b32 t75_na; .reg .pred t75_pa; and.b32 t75_na, t75_0, 0x7FFFFFFF; setp.gt.u32 t75_pa, t75_na, 0x7F800000;\n"
+        "add.u32 t75_0, t75_0, t75_1; selp.b32 t75_0, 0x7FFF0000, t75_0, t75_pa; } .reg .b32 t75_2, t75_3; mov.b32 t75_2, %1;\n"
         "shr.u32 t75_3, t75_2, 16; and.b32 t75_3, t75_3, 1; add.u32 t75_3, t75_3, 0x7FFF;\n"
-        "add.u32 t75_2, t75_2, t75_3; prmt.b32 %0, t75_0, t75_2, 0x7632; }") : "=r"(r) : "f"(hi), "f"(lo));
+        "{ .reg .b32 t75_nb; .reg .pred t75_pb; and.b32 t75_nb, t75_2, 0x7FFFFFFF; setp.gt.u32 t75_pb, t75_nb, 0x7F800000;\n"
+        "add.u32 t75_2, t75_2, t75_3; selp.b32 t75_2, 0x7FFF0000, t75_2, t75_pb; } prmt.b32 %0, t75_0, t75_2, 0x7632; }") : "=r"(r) : "f"(hi), "f"(lo));
     return r;
 }
 __device__ __forceinline__ void mma_bf16(float* c, const uint32_t* a, uint32_t b0, uint32_t b1) {

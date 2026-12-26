@@ -109,7 +109,8 @@ constexpr int RD_T = 16, RD_N = 48;
 __device__ __forceinline__ unsigned tf32_of(float f) {
     unsigned r;
     asm(BASALT_TURING_PTX("cvt.rna.tf32.f32 %0, %1;",
-        "{ .reg .b32 t75_0; mov.b32 t75_0, %1; add.u32 t75_0, t75_0, 0x1000; and.b32 %0, t75_0, 0xFFFFE000; }") : "=r"(r) : "f"(f));
+        "{ .reg .b32 t75_0; mov.b32 t75_0, %1; { .reg .b32 t75_nt; .reg .pred t75_pt; and.b32 t75_nt, t75_0, 0x7FFFFFFF; setp.gt.u32 t75_pt, t75_nt, 0x7F800000;\n"
+        "add.u32 t75_0, t75_0, 0x1000; selp.b32 t75_0, 0x7FFFFFFF, t75_0, t75_pt; } and.b32 %0, t75_0, 0xFFFFE000; }") : "=r"(r) : "f"(f));
     return r;
 }
 __global__ void __launch_bounds__(32) bf16_rows_dot_kernel(const float* __restrict__ x, const uint16_t* __restrict__ w,

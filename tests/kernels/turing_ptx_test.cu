@@ -315,12 +315,15 @@ __global__ void k_cvt(const uint16_t* codes, uint32_t* e4m3_f16, const float* f,
     e4m3_f16[i] = r;
     asm volatile(BASALT_TURING_PTX("cvt.rn.bf16x2.f32 %0, %1, %2;",
         "{ .reg .b32 t75_0, t75_1; mov.b32 t75_0, %2; shr.u32 t75_1, t75_0, 16; and.b32 t75_1, t75_1, 1;\n"
-        "add.u32 t75_1, t75_1, 0x7FFF; add.u32 t75_0, t75_0, t75_1; .reg .b32 t75_2, t75_3; mov.b32 t75_2, %1;\n"
+        "add.u32 t75_1, t75_1, 0x7FFF; { .reg .b32 t75_na; .reg .pred t75_pa; and.b32 t75_na, t75_0, 0x7FFFFFFF; setp.gt.u32 t75_pa, t75_na, 0x7F800000;\n"
+        "add.u32 t75_0, t75_0, t75_1; selp.b32 t75_0, 0x7FFF0000, t75_0, t75_pa; } .reg .b32 t75_2, t75_3; mov.b32 t75_2, %1;\n"
         "shr.u32 t75_3, t75_2, 16; and.b32 t75_3, t75_3, 1; add.u32 t75_3, t75_3, 0x7FFF;\n"
-        "add.u32 t75_2, t75_2, t75_3; prmt.b32 %0, t75_0, t75_2, 0x7632; }") : "=r"(r) : "f"(f[2 * i + 1]), "f"(f[2 * i]));
+        "{ .reg .b32 t75_nb; .reg .pred t75_pb; and.b32 t75_nb, t75_2, 0x7FFFFFFF; setp.gt.u32 t75_pb, t75_nb, 0x7F800000;\n"
+        "add.u32 t75_2, t75_2, t75_3; selp.b32 t75_2, 0x7FFF0000, t75_2, t75_pb; } prmt.b32 %0, t75_0, t75_2, 0x7632; }") : "=r"(r) : "f"(f[2 * i + 1]), "f"(f[2 * i]));
     bf[i] = r;
     asm volatile(BASALT_TURING_PTX("cvt.rna.tf32.f32 %0, %1;",
-        "{ .reg .b32 t75_0; mov.b32 t75_0, %1; add.u32 t75_0, t75_0, 0x1000; and.b32 %0, t75_0, 0xFFFFE000; }") : "=r"(r) : "f"(f[2 * i]));
+        "{ .reg .b32 t75_0; mov.b32 t75_0, %1; { .reg .b32 t75_nt; .reg .pred t75_pt; and.b32 t75_nt, t75_0, 0x7FFFFFFF; setp.gt.u32 t75_pt, t75_nt, 0x7F800000;\n"
+        "add.u32 t75_0, t75_0, 0x1000; selp.b32 t75_0, 0x7FFFFFFF, t75_0, t75_pt; } and.b32 %0, t75_0, 0xFFFFE000; }") : "=r"(r) : "f"(f[2 * i]));
     tf[i] = r;
     asm volatile(BASALT_TURING_PTX("max.f16x2 %0, %1, %2;",
         "{ .reg .b16 t75_0, t75_1, t75_2, t75_3, t75_4, t75_5; .reg .pred t75_6, t75_7;\n"
@@ -539,6 +542,11 @@ int main() {
         std::vector<float> f(2 * n);
         std::lognormal_distribution<float> ln(0.0f, 6.0f);
         for (auto& x : f) x = (rng() & 1 ? -1.0f : 1.0f) * ln(rng);
+        {   // NaNs of both signs and payloads, infinities and the largest finite values
+            const uint32_t edge[] = {0x7FC00000u, 0xFFC00000u, 0x7F800001u, 0xFFFFFFFFu, 0x7FFFFFFFu, 0x7F800000u,
+                                     0xFF800000u, 0x7F7FFFFFu, 0xFF7FFFFFu};
+            for (size_t i = 0; i < sizeof edge / sizeof edge[0]; ++i) std::memcpy(&f[i], &edge[i], 4);
+        }
         std::vector<uint32_t> ha(n), hb(n);
         for (int i = 0; i < n; ++i) {
             ha[i] = f2h(u(rng)) | ((uint32_t) f2h(u(rng)) << 16);
@@ -558,16 +566,19 @@ int main() {
                 return (code & 0x7F) == 0x7F ? got == 0x7FFF : h2f(got) == e4m3f(code);
             };
             ok_e = ok_e && e4m3_ok((uint16_t) e[i], (uint8_t) codes[i]) && e4m3_ok((uint16_t) (e[i] >> 16), (uint8_t) (codes[i] >> 8));
-            const uint32_t want_bf = f2bf_rne(f[2 * i]) | ((uint32_t) f2bf_rne(f[2 * i + 1]) << 16);
-            ok_bf = ok_bf && bf[i] == want_bf;
+            auto bf_ok = [](uint16_t got, float x) {   // a NaN must stay a NaN (the native one is canonical)
+                return std::isnan(x) ? (got & 0x7FFF) > 0x7F80 : got == f2bf_rne(x);
+            };
+            ok_bf = ok_bf && bf_ok((uint16_t) bf[i], f[2 * i]) && bf_ok((uint16_t) (bf[i] >> 16), f[2 * i + 1]);
             const uint32_t want_tf = (fbits(f[2 * i]) + 0x1000u) & 0xFFFFE000u;
-            ok_tf = ok_tf && (tf[i] & 0xFFFFE000u) == want_tf;
+            if (std::isnan(f[2 * i])) ok_tf = ok_tf && (tf[i] & 0x7FFFE000u) > 0x7F800000u;   // a NaN stays a NaN
+            else ok_tf = ok_tf && (tf[i] & 0xFFFFE000u) == want_tf;
             const float a0 = h2f((uint16_t) ha[i]), a1 = h2f((uint16_t) (ha[i] >> 16));
             const float b0 = h2f((uint16_t) hb[i]), b1 = h2f((uint16_t) (hb[i] >> 16));
             ok_mx = ok_mx && h2f((uint16_t) mx[i]) == std::max(a0, b0) && h2f((uint16_t) (mx[i] >> 16)) == std::max(a1, b1);
         }
         check(ok_e, "cvt.rn.f16x2.e4m3x2 (every code, exact, NaN canonical)");
-        check(ok_bf, "cvt.rn.bf16x2.f32 (round to nearest even)");
+        check(ok_bf, "cvt.rn.bf16x2.f32 (round to nearest even, NaN canonical)");
         check(ok_tf, "cvt.rna.tf32.f32");
         check(ok_mx, "max.f16x2");
     }
