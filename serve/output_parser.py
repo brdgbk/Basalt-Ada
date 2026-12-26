@@ -358,6 +358,7 @@ class OutputParser(CodeTracker):
         self.sdeclared = {}
         self.spname = ""
         self.svstart = 0
+        self.pscan = [0, -1]         # _param_end_info's, for the value being read
         self._call_parts = []
         self._call_has_end = False
         self._call_check = False
@@ -433,6 +434,7 @@ class OutputParser(CodeTracker):
                     self.sfirst = False
                     self.sp += b + 1
                     self.spname = pname
+                    self.pscan = [0, -1]
                     after_hdr = stripped[b + 1:]
                     text, null = _text_kinds(self.sdeclared.get(pname))
                     if text and not null:
@@ -489,7 +491,8 @@ class OutputParser(CodeTracker):
                     self.sval_started = True
                     self.svstart = self.sp
                 end, wait_tags = (_param_end_info(buf[self.svstart:], final=final, name=self.spname,
-                                                  close=self.call_close, opener=self.call_open)
+                                                  close=self.call_close, opener=self.call_open,
+                                                  scan=None if final else self.pscan)
                                   if PARAM_END in rest else (-1, False))
                 end = end - (self.sp - self.svstart) if end >= 0 else end
                 if end >= 0:
@@ -529,7 +532,8 @@ class OutputParser(CodeTracker):
                 prop = self.sdeclared.get(self.spname)
                 keep_reopen = _may_reopen(prop, rest)
                 end, wait_tags = (_param_end_info(rest, final=final, name=self.spname if keep_reopen else None,
-                                                  close=self.call_close, opener=self.call_open)
+                                                  close=self.call_close, opener=self.call_open,
+                                                  scan=None if final else self.pscan)
                                   if PARAM_END in rest else (-1, False))
                 if end < 0:
                     if not final:
