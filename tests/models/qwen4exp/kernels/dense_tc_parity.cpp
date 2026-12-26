@@ -348,6 +348,11 @@ bool parity(const Case& c, cudaStream_t s) {
 // dense_tc_pair of a qkv and a z case: each output's T columns bitwise equal to the 8-column call, and its error
 // against native_mmvq
 bool pair_parity(const Case& a, const Case& b, cudaStream_t s) {
+    // a pair whose two weight tiles do not fit a block (Turing past 64 KB) is not offered; the engine checks the same
+    if (!basalt::kernels::dense_tc_pair_supported(a.type, b.type, a.n_in)) {
+        std::printf("pair %s + %s: not offered on this build (shared memory), skipped\n", a.name, b.name);
+        return true;
+    }
     constexpr int TM = 40;
     std::mt19937 rng(4242u + (unsigned) a.type * 7u + (unsigned) b.type);
     const std::vector<uint8_t> wa = make_weights(a, rng), wb = make_weights(b, rng);

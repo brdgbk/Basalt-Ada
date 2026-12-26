@@ -342,7 +342,7 @@ bool dense_tc_pair_supported(int t0, int t1, int n_in) noexcept {
     };
     if (!ok(t0) || !ok(t1) || n_in <= 0 || n_in % 512 != 0) return false;
     const int tb = 16 * (n_in / 256) * std::max(sb_bytes_lq(t0), sb_bytes_lq(t1));
-    return 128 + 8 * 16 * kMaxCols * 4 + 2048 + 2 * tb <= basalt::core::kSmemOptIn;
+    return 128 + 8 * 16 * kMaxCols * 4 + 2048 + kPairSlots * tb <= basalt::core::kSmemOptIn;
 #else
     (void) t0; (void) t1; (void) n_in;
     return false;
@@ -356,7 +356,7 @@ static void dense_tc_pair_tile(int t0, const void* w0, float* y0, int n_out0, in
         basalt::log::error("basalt", "dense_tc_pair: types %d/%d n_in %d not supported", t0, t1, n_in);
         std::exit(1);
     }
-    int smem = 128 + 8 * 16 * kMaxCols * 4 + 2048 + 2 * 16 * (n_in / 256) * std::max(sb_bytes_lq(t0), sb_bytes_lq(t1));
+    int smem = 128 + 8 * 16 * kMaxCols * 4 + 2048 + kPairSlots * 16 * (n_in / 256) * std::max(sb_bytes_lq(t0), sb_bytes_lq(t1));
     static std::atomic<bool> attr[64];
     const int dev = opt_in_device("dense_tc_pair");
     if (!attr[dev].load(std::memory_order_acquire)) {

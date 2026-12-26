@@ -23,6 +23,9 @@ struct PairMat {
     float* y;
     int type, n_out;
 };
+// the weight tiles a block stages: two, one on Turing (64 KB a block, and its copies do not overlap the products); a
+// tile's sums do not depend on it
+constexpr int kPairSlots = BASALT_CUDA_CC == 75 ? 1 : 2;
 __host__ __device__ constexpr int sb_bytes(int type) {
     return type == 12 ? 144 : type == 13 ? 176 : type == 14 ? 210 : type == 21 ? 110 : type == 8 ? 272 :
            type == kNativeI8Row ? 256 : 136;
@@ -168,7 +171,7 @@ __device__ __forceinline__ void dense_tc_pair_block(int blk, int nblk, uint8_t* 
         const int row_bytes = (n_in / 256) * pair_sb<LQ>(m.type);
         const int rows = min(16, m.n_out - lt * 16);
         const uint32_t n16 = (uint32_t) ((rows * row_bytes + 15) & ~15) >> 4;
-        uint8_t* dst = slots + (size_t) (i & 1) * slot_bytes;
+        uint8_t* dst = slots + (size_t) (i % kPairSlots) * slot_bytes;
         const uint8_t* src = m.w + (size_t) lt * 16 * row_bytes;
         for (uint32_t q = (uint32_t) tid; q < n16; q += 256u) {
             asm volatile(BASALT_TURING_PTX("cp.async.cg.shared.global [%0], [%1], 16;\n",
@@ -181,7 +184,7 @@ __device__ __forceinline__ void dense_tc_pair_block(int blk, int nblk, uint8_t* 
     if (0 < mine) issue(0);
     asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
         "\n") ::: "memory");
-    if (1 < mine) issue(1);
+    if (kPairSlots > 1 && 1 < mine) issue(1);
     asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
         "\n") ::: "memory");
 #endif
@@ -213,7 +216,7 @@ __device__ __forceinline__ void dense_tc_pair_block(int blk, int nblk, uint8_t* 
             "\n") ::: "memory");
         __syncthreads();
 #endif
-        const uint8_t* slot = slots + (size_t) (i & 1) * slot_bytes;
+        const uint8_t* slot = slots + (size_t) (i % kPairSlots) * slot_bytes;
         const uint8_t* rowA = slot + g * row_bytes;
         const uint8_t* rowB = slot + (g + 8) * row_bytes;
         float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -272,7 +275,7 @@ __device__ __forceinline__ void dense_tc_pair_block(int blk, int nblk, uint8_t* 
             issue(i + 2);
         }
 #else
-        if (i + 2 < mine) issue(i + 2);
+        if (i + kPairSlots < mine) issue(i + kPairSlots);
         asm volatile(BASALT_TURING_PTX("cp.async.commit_group;\n",
             "\n") ::: "memory");
 #endif
