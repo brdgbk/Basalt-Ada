@@ -334,6 +334,10 @@ public:
     virtual double window_capture_ms() const { return 0.0; }
     /// Totals for adaptive copies into the devices that run layers, evictions to RAM, and the copy worker.
     virtual core::DecodeHostTiming::AdaptStats decode_adapt_stats() const { return {}; }
+    /// --decode-timing / --profile: where the last `windows` decode windows' verify time went (ms a window, one line;
+    /// --profile adds the GPU stages), and the counts start over (with 0 windows: only that); empty when the model
+    /// records none.
+    virtual std::string decode_window_report(int64_t windows) { (void) windows; return {}; }
     virtual int prompt_fold_window() const { return 1; }
     /// With prompt folding on, how many rows before a fresh turn checkpoint already use the same verify windows.
     virtual int64_t prompt_fold_turn_limit() const { return 0; }
