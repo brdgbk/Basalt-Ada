@@ -4,12 +4,14 @@
 #            count of 96 a round (the default before), and with the swaps off
 #   short    the server path's replies cut at 96 tokens (basalt-bench --max-reply 96), the same three ways
 #   long     the server path's full fixtures: the default, the swaps off, and --max-context 32768
-#   stages   one server run with --profile --decode-timing: the decode window's GPU stages from the engine's log
+#   swaps    the full fixtures with at most 4, 8, 16 and 24 adaptive swaps a round (8 is the default on a 2.9 GB/s link)
+#   stages   a server run with --decode-timing (whom the verify waited on) and one with --profile (the GPU stages)
 #
 #   tools/turing_speed.sh MODEL.basalt
 #
 # Environment: MAX_CONTEXT=N (default 65536, what tools/check_turing.sh picks for 11 GB), REPS=N (the short replies'
-# repetitions, default 3), LONG_REPS=N (the full fixtures', default 2), OUT=DIR (default turing-speed-DATE).
+# repetitions, default 3), LONG_REPS=N (the full fixtures', default 2), ONLY=LIST (some of oneshot,short,long,swaps,stages;
+# default all, about 25 minutes; ONLY=stages,swaps about 13), OUT=DIR (default turing-speed-DATE).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -28,15 +30,15 @@ exec > >(tee -a "${log}") 2>&1
 engine=(--kv int8 --drafter mtp --max-context "${ctx}")
 declare -A ways=([link]="" [full]="--adapt-swaps 96" [off]="--adapt-every 0")
 summary=()
+want() { [[ ",${ONLY:-oneshot,short,long,swaps,stages}," == *",$1,"* ]]; }
 
 echo "=== system ($(date +%T))"
 git log -1 --format='commit %h %s'
 nvidia-smi --query-gpu=name,driver_version,memory.total,pcie.link.gen.current,pcie.link.width.current --format=csv,noheader
 
 # one start, 96 tokens of the chat fixture at windows of up to 8 tokens; the decode rate and what the tier did
-echo
-echo "=== oneshot ($(date +%T))"
-for way in link full off; do
+want oneshot && echo && echo "=== oneshot ($(date +%T))"
+want oneshot && for way in link full off; do
   for n in 1 2; do
     # shellcheck disable=SC2086
     bin/basalt --model "${model}" "${engine[@]}" ${ways[${way}]} --tokens-file data/bench/conv.ids --max-new 96 \
@@ -65,21 +67,31 @@ bench() {   # bench NAME BENCH_ARGS... -- ENGINE_FLAGS...: one engine start; its
   [[ -n "${cap}" ]] && echo "engine: ${cap}"
 }
 
-for way in link full off; do
+want short && for way in link full off; do
   # shellcheck disable=SC2086
   bench "short-${way}" -t conv,struct,prose --max-reply 96 -r "${REPS:-3}" -- "${engine[@]}" ${ways[${way}]}
 done
-bench long-link -t conv,struct,prose -r "${LONG_REPS:-2}" -- "${engine[@]}"
-bench long-off -t conv,struct,prose -r "${LONG_REPS:-2}" -- "${engine[@]}" --adapt-every 0
-bench long-32k -t conv,struct,prose -r "${LONG_REPS:-2}" -- --kv int8 --drafter mtp --max-context 32768
+if want long; then
+  bench long-link -t conv,struct,prose -r "${LONG_REPS:-2}" -- "${engine[@]}"
+  bench long-off -t conv,struct,prose -r "${LONG_REPS:-2}" -- "${engine[@]}" --adapt-every 0
+  bench long-32k -t conv,struct,prose -r "${LONG_REPS:-2}" -- --kv int8 --drafter mtp --max-context 32768
+fi
+want swaps && for n in 4 8 16 24; do
+  bench "swaps-${n}" -t conv,struct,prose -r "${LONG_REPS:-2}" -- "${engine[@]}" --adapt-swaps "${n}"
+done
 
-# the decode window's GPU stages (ms a window) as the engine logs them every 256 windows; --profile adds a stamp
-# between stages, so its rates are not the ones above
-bench stages -t conv,struct -- "${engine[@]}" --profile --decode-timing
-echo
-echo "=== stages from the engine's log"
-grep -hE 'GPU stages|basalt batch' "${out}/bench-stages"/*.log 2>/dev/null | tail -n 12 ||
-  echo "(no stage lines in ${out}/bench-stages)"
+# the decode windows' GPU stages (ms a window), the host's phases and the window's parts, one set of lines a request;
+# --profile adds a stamp between stages, so its rates are not the ones above
+if want stages; then
+  bench split -t conv,struct -- "${engine[@]}" --decode-timing
+  bench stages -t conv,struct -- "${engine[@]}" --profile --decode-timing
+  for name in split stages; do
+    echo
+    echo "=== ${name} from the engine's log"
+    grep -hE 'basalt decode (split|GPU stages|timing|host)' "${out}/bench-${name}"/*.log 2>/dev/null ||
+      echo "(no such lines in ${out}/bench-${name})"
+  done
+fi
 
 echo
 echo "=== summary (t/s; short = replies of at most 96 tokens; with -r above 1: mean +- deviation, the first run cold)"

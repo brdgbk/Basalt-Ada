@@ -57,7 +57,7 @@ The summary lists each step as ok or failed and the `basalt serve` line with the
 ## Speed
 
 `tools/turing_speed.sh MODEL.basalt` times the settings the speed work compares and ends with one summary
-(about 15 minutes; `REPS`, `LONG_REPS` and `MAX_CONTEXT` change it).
+(about 25 minutes; `REPS`, `LONG_REPS` and `MAX_CONTEXT` change it, and `ONLY=stages,swaps` runs just those parts).
 
 - **oneshot:** a 96-token start, twice each way. `link` is the default: an adaptive round swaps at most what the probed
   link carries beside a window (8 on a 2.9 GB/s eGPU). `full` is 96 a round, the one-shot default before; a one-shot
@@ -65,8 +65,12 @@ The summary lists each step as ok or failed and the `basalt serve` line with the
 - **short:** the server's replies cut at 96 tokens (`basalt-bench --max-reply 96`), the same three ways. The server
   already scaled its swaps to the link, so `link` and `off` should be close.
 - **long:** the full fixtures, by default, with the swaps off and at `--max-context 32768`.
-- **stages:** one server run with `--profile --decode-timing`, and the decode window's GPU stages from the engine's
-  log. The stamps between stages slow it, so its rates are not the ones above.
+- **swaps:** the full fixtures at 4, 8, 16 and 24 swaps a round (8 is the default on a 2.9 GB/s link).
+- **stages:** a server run with `--decode-timing` and one with `--profile` added. For each request the engine's log gives whom the
+  verify waited on (`basalt decode split`): the GPU up to each layer's CPU experts, the CPU computing them (the GPU
+  runs the layer's VRAM experts beside it, so this is the most it can cost), and the rest of the window. Then the GPU
+  stages (`basalt decode GPU stages`) and the host's phases. The stamps between stages slow it, so its rates are not
+  the ones above, and the first run's split is the one to read. A large CPU share means faster GPU kernels gain little.
 
 ## How the kernels run on sm_75
 
