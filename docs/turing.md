@@ -80,6 +80,20 @@ The summary lists each step as ok or failed and the `basalt serve` line with the
   windows of up to N tokens. The `--exp hc_read=1|2|3` switch picks among the BF16 reads, which this model's FP8 pack
   does not run.
 
+## Quality
+
+`tools/turing_quality.sh MODEL.basalt [REF.safetensors]` scores the pack against its BF16 reference with the
+[quality suite](precision/quality-suite.md), the same reference and settings as the published table in
+[Qwen4-35B-A3B precision](precision/qwen4-35b-a3b.md#published-pack-int8-nvfp4-and-k8v5), and prints the published numbers
+beside the card's. The reference (`ref_qwen4_35b_assistant.safetensors`) is fetched beside the model when it is missing and
+checked against its SHA-256, and the pack's own SHA-256 says whether it is the published pack.
+
+- **short:** the 410 conversations of up to 5,120 tokens, `--kv int8 --spec 0`, as the published table ran them (on an
+  RTX 5090 with every expert in VRAM). Here the experts the card cannot hold run on the CPU and the adaptive tier moves
+  them, so the score covers that path too.
+- **long:** the 7 long conversations alone (8K to 31K tokens), `--quality-min-context 5120 --quality-max-context 36864`.
+  The published runs give no number for them on their own, so read them against this run's short set.
+
 ## How the kernels run on sm_75
 
 Turing lacks several instructions the Ada kernels use. `include/basalt/kernels/turing_ptx.cuh` defines
