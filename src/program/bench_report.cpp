@@ -304,9 +304,10 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
                    pre_tps[0], pre_s[0], pre_tps[1], pre_s[1], dec_tok / (dec_ms / 1000.0), dec_tok, dec_ms / 1000.0);
     }
     if (o.format == "md" && do_quality) {
-        rep += fmt("\nquality suite: %s (role=%s, top=%d, max_context=%d, boot=%d%s)\n",
+        const std::string min_context = quality.min_context > 0 ? fmt(", min_context=%d", quality.min_context) : "";
+        rep += fmt("\nquality suite: %s (role=%s, top=%d, max_context=%d%s, boot=%d%s)\n",
                    quality.ref_path.c_str(), basalt::program::quality::role_filter_name(quality.role),
-                   quality.top_k, quality.max_context, quality.boot, quality.smoke ? ", smoke" : "");
+                   quality.top_k, quality.max_context, min_context.c_str(), quality.boot, quality.smoke ? ", smoke" : "");
         if (!quality.ran) {
             rep += "quality suite failed: " + quality.err + "\n";
         } else {
@@ -453,6 +454,7 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
             j.key("smoke"); j.boolean(quality.smoke);
             j.key("top_k"); j.integer(quality.top_k);
             j.key("max_context"); j.integer(quality.max_context);
+            j.key("min_context"); j.integer(quality.min_context);
             j.key("boot"); j.integer(quality.boot);
             j.key("rows"); j.integer(quality.n_rows);
             j.key("conversations"); j.integer(quality.n_convs);

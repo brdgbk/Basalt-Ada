@@ -27,6 +27,7 @@ struct Options {
     basalt::program::quality::RoleFilter quality_role = basalt::program::quality::RoleFilter::Assistant;
     int quality_max_context = 5120;
     bool quality_max_context_set = false;
+    int quality_min_context = 0;         // --quality-min-context N: only conversations longer than N tokens
     int quality_boot = 2000;
     bool quality_mod_set = false;
     long long max_reply = 0;             // --max-reply N: at most N new tokens a decode fixture (0: its own limit)

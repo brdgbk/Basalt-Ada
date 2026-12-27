@@ -722,6 +722,9 @@ quality-role.doc = {binary = "bench", default = "`assistant`", text = "Quality s
 quality-max-context.flag = {value = "N", type = "int", default = 5120, section = "run"}
 quality-max-context.help = "quality suite: --max-context N for the engine (unless overridden after --)\nand skip conversations longer than N (default {default})"
 quality-max-context.doc = {binary = "bench", default = "5120", text = "Quality suite: `--max-context N` for the engine (unless overridden after `--`) and skip longer conversations."}
+quality-min-context.flag = {value = "N", type = "int", default = 0, section = "run"}
+quality-min-context.help = "quality suite: only conversations longer than N tokens, such as the long ones past\n5120 (default {default}: all)"
+quality-min-context.doc = {binary = "bench", default = "0", text = "Quality suite: score only conversations longer than N tokens (the corpus's long set is the 7 past 5,120)."}
 quality-boot.flag = {value = "B", type = "int", default = 2000, section = "run"}
 quality-boot.help = "quality suite: conversation bootstrap resamples, fixed seed 0 (default {default})"
 quality-boot.doc = {binary = "bench", default = "2000", text = "Quality suite: conversation-level bootstrap resamples (fixed seed 0)."}

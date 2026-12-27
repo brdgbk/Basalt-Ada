@@ -148,6 +148,7 @@ threads and stays the same when the comparison parks some of them.
 | `--quality-top K` | bench | 256 | Quality suite: top-K ids written per row (`score_top=K`, 1..256). |
 | `--quality-role R` | bench | `assistant` | Quality suite: rows to score (`assistant`, `other`, or `all`). |
 | `--quality-max-context N` | bench | 5120 | Quality suite: `--max-context N` for the engine (unless overridden after `--`) and skip longer conversations. |
+| `--quality-min-context N` | bench | 0 | Quality suite: score only conversations longer than N tokens (the corpus's long set is the 7 past 5,120). |
 | `--quality-boot B` | bench | 2000 | Quality suite: conversation-level bootstrap resamples (fixed seed 0). |
 | `--kld [N]` | bench | 20 chunks | Run the wikitext PPL/KLD/top-1 gate through decode. [wikitext KLD](../precision/quality.md#wikitext-kld) |
 | `--kld-base FILE` | bench | | The llama.cpp KL-divergence base for `--kld`. |

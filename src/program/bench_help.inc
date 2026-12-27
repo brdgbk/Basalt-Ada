@@ -15,6 +15,8 @@
     "  --quality-role R   quality suite: rows to score: assistant (default), other, or all\n" \
     "  --quality-max-context N  quality suite: --max-context N for the engine (unless overridden after --)\n" \
     "                     and skip conversations longer than N (default 5120)\n" \
+    "  --quality-min-context N  quality suite: only conversations longer than N tokens, such as the long ones past\n" \
+    "                     5120 (default 0: all)\n" \
     "  --quality-boot B   quality suite: conversation bootstrap resamples, fixed seed 0 (default 2000)\n" \
     "  --kld [N]          the wikitext KLD gate on N chunks (default 20): PPL / KLD / top-1 against --kld-base,\n" \
     "                     through the decode path, adaptation off, --spec 5. Alone it runs\n" \

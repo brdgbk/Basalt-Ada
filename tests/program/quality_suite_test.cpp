@@ -259,6 +259,13 @@ void test_smoke_and_max_context() {
     const auto full = select_conversations(ref, false, 5120, skipped);
     CHECK(full.size() == 41);
     CHECK(skipped == 1);
+
+    // --quality-min-context: only the conversations longer than it, the ones past max_context still skipped
+    const auto longer = select_conversations(ref, false, 8000, skipped, 5120);
+    CHECK(longer.size() == 1 && longer[0] == 41);
+    CHECK(skipped == 0);
+    const auto none = select_conversations(ref, false, 5120, skipped, 100);
+    CHECK(none.empty() && skipped == 1);
 }
 
 void test_score_nonzero_offset(const std::string& tmpdir) {

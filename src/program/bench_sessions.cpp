@@ -363,6 +363,7 @@ void bench_quality(const Options& o, const std::string& work, const std::string&
             if (parsed >= 2) eff_max_context = parsed;
         }
         quality.max_context = eff_max_context;
+        quality.min_context = o.quality_min_context;
 
         basalt::program::quality::Reference ref;
         if (!basalt::program::quality::load_reference(o.quality_ref, ref, quality.err)) {
@@ -370,9 +371,10 @@ void bench_quality(const Options& o, const std::string& work, const std::string&
         } else {
             quality.ref_model = ref.model_name;
             const std::vector<int64_t> convs =
-                basalt::program::quality::select_conversations(ref, o.smoke, eff_max_context, quality.n_convs_skipped);
+                basalt::program::quality::select_conversations(ref, o.smoke, eff_max_context, quality.n_convs_skipped,
+                                                               o.quality_min_context);
             if (convs.empty()) {
-                quality.err = "no conversations selected from reference (check --quality-max-context / --smoke)";
+                quality.err = "no conversations selected from reference (check --quality-max-context / --quality-min-context / --smoke)";
                 basalt::log::error("basalt-bench", "%s", quality.err.c_str());
             } else {
                 std::vector<std::string> qa = base_args;

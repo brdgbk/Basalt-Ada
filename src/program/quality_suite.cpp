@@ -471,7 +471,8 @@ bool load_reference(const std::string& path, Reference& ref, std::string& err) {
     return true;
 }
 
-std::vector<int64_t> select_conversations(const Reference& ref, bool smoke, int64_t max_context, int64_t& skipped) {
+std::vector<int64_t> select_conversations(const Reference& ref, bool smoke, int64_t max_context, int64_t& skipped,
+                                          int64_t min_context) {
     std::vector<int64_t> sel;
     skipped = 0;
     const int64_t n_convs = ref.num_convs();
@@ -484,6 +485,7 @@ std::vector<int64_t> select_conversations(const Reference& ref, bool smoke, int6
             ++skipped;
             continue;
         }
+        if (len <= min_context) continue;
         sel.push_back(c);
     }
     return sel;

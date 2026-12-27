@@ -33,8 +33,10 @@ struct Reference {
 bool load_reference(const std::string& path, Reference& ref, std::string& err);
 
 /// Selects conversation indices to run, matching tools/quality_suite/common.py:smoke_convs and basalt_score.py.
-/// `skipped` receives the count of conversations excluded because their length exceeds `max_context`.
-std::vector<int64_t> select_conversations(const Reference& ref, bool smoke, int64_t max_context, int64_t& skipped);
+/// `skipped` receives the count of conversations excluded because their length exceeds `max_context`; a conversation of
+/// `min_context` tokens or fewer is left out too (not counted as skipped), so a positive `min_context` selects the long ones.
+std::vector<int64_t> select_conversations(const Reference& ref, bool smoke, int64_t max_context, int64_t& skipped,
+                                          int64_t min_context = 0);
 
 /// First relative position (i - conv_off[conv_idx]) with a stored reference row matching `role`, or -1 if none.
 int64_t first_scored_pos(const Reference& ref, int64_t conv_idx, RoleFilter role);
@@ -93,6 +95,7 @@ struct Summary {
     bool smoke = false;
     int top_k = 256;
     int max_context = 5120;
+    int min_context = 0;   // --quality-min-context: only conversations longer than this
     int boot = 2000;
 
     int64_t n_rows = 0;

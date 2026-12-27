@@ -129,6 +129,9 @@ bool parse_args(int argc, char** argv, Options& o, std::string& err) {
             o.quality_max_context = std::atoi(next("--quality-max-context").c_str());
             o.quality_max_context_set = true;
             o.quality_mod_set = true;
+        } else if (a == "--quality-min-context") {
+            o.quality_min_context = std::atoi(next("--quality-min-context").c_str());
+            o.quality_mod_set = true;
         } else if (a == "--quality-boot") {
             o.quality_boot = std::atoi(next("--quality-boot").c_str());
             o.quality_mod_set = true;
@@ -190,6 +193,10 @@ bool parse_args(int argc, char** argv, Options& o, std::string& err) {
     if (o.kld_chunks < 1 || o.kld_t < 1) { err = "--kld and --kld-t need values >= 1"; return false; }
     if (o.quality_top < 1 || o.quality_top > 256) { err = "--quality-top needs a value in 1..256"; return false; }
     if (o.quality_max_context < 2) { err = "--quality-max-context needs a value >= 2"; return false; }
+    if (o.quality_min_context < 0 || o.quality_min_context >= o.quality_max_context) {
+        err = "--quality-min-context needs a value from 0 to below --quality-max-context";
+        return false;
+    }
     if (o.quality_boot < 0) { err = "--quality-boot needs a value >= 0"; return false; }
     for (const auto& s : o.decode)
         if (s != "conv" && s != "struct" && s != "prose" && s != "grammar") {
