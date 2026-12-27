@@ -6,12 +6,14 @@
 #   long     the server path's full fixtures: the default, the swaps off, and --max-context 32768
 #   swaps    the full fixtures with at most 4, 8, 16 and 24 adaptive swaps a round (8 is the default on a 2.9 GB/s link)
 #   stages   a server run with --decode-timing (whom the verify waited on) and one with --profile (the GPU stages)
+#   hc       the chat and prose fixtures with each of the three hyper-connection reads (--exp hc_read=1|2|3: plain,
+#            split, staged; the same bits, staged is the default)
 #
 #   tools/turing_speed.sh MODEL.basalt
 #
 # Environment: MAX_CONTEXT=N (default 65536, what tools/check_turing.sh picks for 11 GB), REPS=N (the short replies'
-# repetitions, default 3), LONG_REPS=N (the full fixtures', default 2), ONLY=LIST (some of oneshot,short,long,swaps,stages;
-# default all, about 25 minutes; ONLY=stages,swaps about 13), OUT=DIR (default turing-speed-DATE).
+# repetitions, default 3), LONG_REPS=N (the full fixtures', default 2), ONLY=LIST (some of oneshot,short,long,swaps,stages,hc;
+# default all, about 30 minutes; ONLY=stages,hc about 6), OUT=DIR (default turing-speed-DATE).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -30,7 +32,7 @@ exec > >(tee -a "${log}") 2>&1
 engine=(--kv int8 --drafter mtp --max-context "${ctx}")
 declare -A ways=([link]="" [full]="--adapt-swaps 96" [off]="--adapt-every 0")
 summary=()
-want() { [[ ",${ONLY:-oneshot,short,long,swaps,stages}," == *",$1,"* ]]; }
+want() { [[ ",${ONLY:-oneshot,short,long,swaps,stages,hc}," == *",$1,"* ]]; }
 
 echo "=== system ($(date +%T))"
 git log -1 --format='commit %h %s'
@@ -84,7 +86,7 @@ done
 # --profile adds a stamp between stages, so its rates are not the ones above
 if want stages; then
   bench split -t conv,struct -- "${engine[@]}" --decode-timing
-  bench stages -t conv,struct -- "${engine[@]}" --profile --decode-timing
+  bench stages -t conv -- "${engine[@]}" --profile --decode-timing
   for name in split stages; do
     echo
     echo "=== ${name} from the engine's log"
@@ -92,6 +94,12 @@ if want stages; then
       echo "(no such lines in ${out}/bench-${name})"
   done
 fi
+# the hyper-connection read: Turing copies the staged read's tiles synchronously, so the plain and split reads may beat it
+want hc && for v in 1 2 3; do
+  bench "hc-${v}" -t conv,prose -r "${LONG_REPS:-2}" -- "${engine[@]}" --exp "hc_read=${v}" --decode-timing
+  grep -ho 'the hyper-connection read runs as [a-z]*' "${out}/bench-hc-${v}"/*.log 2>/dev/null | head -n 1
+  grep -h 'basalt decode split' "${out}/bench-hc-${v}"/*.log 2>/dev/null | tail -n 2
+done
 
 echo
 echo "=== summary (t/s; short = replies of at most 96 tokens; with -r above 1: mean +- deviation, the first run cold)"

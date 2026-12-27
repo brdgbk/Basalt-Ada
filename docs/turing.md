@@ -57,7 +57,7 @@ The summary lists each step as ok or failed and the `basalt serve` line with the
 ## Speed
 
 `tools/turing_speed.sh MODEL.basalt` times the settings the speed work compares and ends with one summary
-(about 25 minutes; `REPS`, `LONG_REPS` and `MAX_CONTEXT` change it, and `ONLY=stages,swaps` runs just those parts).
+(about 30 minutes; `REPS`, `LONG_REPS` and `MAX_CONTEXT` change it, and `ONLY=stages,hc` runs just those parts).
 
 - **oneshot:** a 96-token start, twice each way. `link` is the default: an adaptive round swaps at most what the probed
   link carries beside a window (8 on a 2.9 GB/s eGPU). `full` is 96 a round, the one-shot default before; a one-shot
@@ -71,6 +71,9 @@ The summary lists each step as ok or failed and the `basalt serve` line with the
   runs the layer's VRAM experts beside it, so this is the most it can cost), and the rest of the window. Then the GPU
   stages (`basalt decode GPU stages`) and the host's phases. The stamps between stages slow it, so its rates are not
   the ones above, and the first run's split is the one to read. A large CPU share means faster GPU kernels gain little.
+- **hc:** the chat and prose fixtures with each hyper-connection read, `--exp hc_read=1`, `2` or `3` (plain, split,
+  staged). They give the same bits, and the engine takes staged when its check passes. Turing copies the staged
+  read's tiles synchronously, so this is where the plain or split read could be faster.
 
 ## How the kernels run on sm_75
 
