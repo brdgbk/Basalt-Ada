@@ -13,6 +13,7 @@
 //     poison, so a byte neither side writes counts as a difference;
 //   - the encoded route with down_small as the combine's programmatic dependent against its plain launch at T 1..8,
 //     every output bitwise, and the six-read chains of each at T 2..8;
+//   - fused_gr_read_multi on the 2048-wide shape: a window's tokens as one read against each token's read alone, bitwise;
 //   - with --bench: us per read for T 1..8 (consecutive reads in a graph, the first kernel a programmatic dependent of
 //     the previous read as in the decode chain) with the weights hot in L2 and cold (reads cycle through weight sets
 //     larger than L2, the norm gain and injection rows included), the encoded route with down_small's plain launch at
@@ -29,7 +30,9 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/qwen4exp/kernels/native_router.hpp"
+#include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
+#include "basalt/models/qwen4exp/shape.hpp"
 
 #include <cuda_runtime.h>
 
@@ -786,6 +789,64 @@ int main_(int argc, char** argv) {
                         kRouteNames[route], n[0], n[1], n[2], n[3]);
             if (n[0] + n[1] + n[2] + n[3] != 0) fail("chain routes", Mode::Parts, true, T, route);
         }
+    }
+    // fused_gr_read_multi on the 2048-wide shape (the verify window's read where the fused hc read does not run, as on
+    // Turing): a window's tokens as one FP8 read against each token's read alone, in place as the verify window reads,
+    // every output bitwise, each side from its own poison
+    {
+        basalt::models::qwen4exp::active_shape_index_ref() = basalt::models::qwen4exp::kA3bShape;
+        size_t window_differ = 0;
+        for (Mode mode : {Mode::None, Mode::Block})
+            for (bool inject : {false, true})
+                for (int T = 2; T <= TM; ++T) {
+                    Out side[2];
+                    for (int alone = 0; alone < 2; ++alone) {
+                        const uint8_t poison = alone ? 0x7f : 0xff;
+                        CK(cudaMemcpy(d.Rw, d.R, (size_t) TM * D * 4, cudaMemcpyDeviceToDevice));
+                        CK(cudaMemset(d.mixed, poison, (size_t) TM * H * 4));
+                        CK(cudaMemset(d.injout, poison, (size_t) TM * S4 * 4));
+                        std::vector<FusedGrArgs> fa((size_t) T);
+                        for (int t = 0; t < T; ++t) {
+                            const HcFusedArgs h = args(d, 1, mode, inject, t, 0, true);
+                            FusedGrArgs& f = fa[(size_t) t];
+                            f.R = h.R;
+                            f.R_out = h.R_out;
+                            f.apply = h.apply;
+                            f.bo_prev = h.bo_prev;
+                            f.inj_prev = h.inj_prev;
+                            f.w_norm = h.w_norm;
+                            f.w_down = h.w_down;
+                            f.w_up = h.w_up;
+                            f.w_inject = h.w_inject;
+                            f.eps = h.eps;
+                            f.inject_out = d.injout + t * S4;
+                            f.mixed = d.mixed + (size_t) t * H;
+                        }
+                        if (alone)
+                            for (int t = 0; t < T; ++t) fused_gr_read(fa[(size_t) t], test_stream());
+                        else
+                            fused_gr_read_multi(fa.data(), T, d.Rout, test_stream());
+                        CK(cudaGetLastError());
+                        CK(cudaDeviceSynchronize());
+                        Out& o = side[alone];
+                        o.Rout.resize((size_t) T * D);
+                        o.mixed.resize((size_t) T * H);
+                        o.inject.resize((size_t) T * S4);
+                        CK(cudaMemcpy(o.Rout.data(), d.Rw, o.Rout.size() * 4, cudaMemcpyDeviceToHost));
+                        CK(cudaMemcpy(o.mixed.data(), d.mixed, o.mixed.size() * 4, cudaMemcpyDeviceToHost));
+                        CK(cudaMemcpy(o.inject.data(), d.injout, o.inject.size() * 4, cudaMemcpyDeviceToHost));
+                    }
+                    size_t n = 0;
+                    for (size_t i = 0; i < side[0].Rout.size(); ++i) n += !same(&side[0].Rout[i], &side[1].Rout[i], 1);
+                    for (size_t i = 0; i < side[0].mixed.size(); ++i) n += !same(&side[0].mixed[i], &side[1].mixed[i], 1);
+                    if (inject)
+                        for (size_t i = 0; i < side[0].inject.size(); ++i)
+                            n += !same(&side[0].inject[i], &side[1].inject[i], 1);
+                    window_differ += n;
+                    if (n != 0) fail("fused_gr_read_multi window vs tokens alone", mode, inject, T, -1, (double) n);
+                }
+        std::printf("fused_gr_read_multi at the 2048-wide shape, T 2..%d (none and block, inject off and on, in place): the "
+                    "window's one read vs each token's read alone, values that differ in bits: %zu\n", TM, window_differ);
     }
     std::printf("against the CPU reference, worst: mixed max %.3g (limit %.0e) rms %.3g (limit %.0e), R_out %.3g (limit %.0e), "
                 "inject %.3g (limit %.0e)\n",
