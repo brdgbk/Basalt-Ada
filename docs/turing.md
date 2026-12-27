@@ -94,6 +94,35 @@ checked against its SHA-256, and the pack's own SHA-256 says whether it is the p
 - **long:** the 7 long conversations alone (8K to 31K tokens), `--quality-min-context 5120 --quality-max-context 36864`.
   The published runs give no number for them on their own, so read them against this run's short set.
 
+## A fine-tune's projections in the same pack
+
+`tools/convert/splice_projections.py` makes a new pack from a published one-copy pack and the few BF16 shards a
+fine-tune changed. It fits a fine-tune that touched only the dense projections and the output head, so nothing is
+calibrated again and the new pack keeps the old one's layout and size. The first use is
+[Qwen4-35B-A3B-ja-clean](https://huggingface.co/satost112/Qwen4-35B-A3B-ja-clean), whose NOTICE lists 17 changed
+tensors. Hugging Face's listed SHA-256s of its shards 1 to 30 are the base model's; 31 to 33 differ.
+
+```sh
+hf download satost112/Qwen4-35B-A3B-ja-clean config.json model.safetensors.index.json NOTICE LICENSE \
+  model-00031-of-00033.safetensors model-00032-of-00033.safetensors model-00033-of-00033.safetensors --local-dir JA
+(cd JA && sha256sum -c) <<'SUMS'
+9d2e6a3fc221ceac62ce3cf331059a853ce613ffe7a535d9ec997a0563ea9a01  model-00031-of-00033.safetensors
+5609a14bf15737ee9bc80e245c996da6ace3a78c702a538fc013dbfc9e2596d7  model-00032-of-00033.safetensors
+b2a134ed40a49702d38757fa8a87a61a15d9e644f639ad47868ca7685486d735  model-00033-of-00033.safetensors
+SUMS
+.venv/bin/python tools/convert/splice_projections.py --splice PACK --checkpoint JA --dry-run
+.venv/bin/python tools/convert/splice_projections.py --splice PACK --checkpoint JA --out NEW --expect 17
+```
+
+The dry run must list 17 tensors. The old pack is only read. The new one is read back before it gets its name: every
+section against its hash, and everything outside the changed tensors against the old pack. A tensor in the shards that
+would have to change but has no place in the splice (a router, a norm, a hyper-connection) stops it. The routed experts
+in the shards are not compared, because the pack holds them calibrated.
+
+`tools/japanese_check.py ask --out FILE` puts 20 Japanese questions to the running server three times each, and
+`compare OLD NEW` counts the replies with simplified Chinese characters, Hangul or stray English words side by side.
+The scores in [Quality](#quality) are against the original model's reference, so a fine-tune moves them by design.
+
 ## How the kernels run on sm_75
 
 Turing lacks several instructions the Ada kernels use. `include/basalt/kernels/turing_ptx.cuh` defines
