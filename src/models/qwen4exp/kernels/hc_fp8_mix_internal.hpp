@@ -2,6 +2,7 @@
 // dispatch (hc_fp8_mix.cu), for hc_fp8_mix_parity: a read forced onto one route, and the stream route's kernels alone.
 #pragma once
 
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
 
 namespace basalt::kernels::hc_fp8_mix_internal {
@@ -9,13 +10,19 @@ namespace basalt::kernels::hc_fp8_mix_internal {
 constexpr int kWidth = 2048, kRank = 256, kStreams = 4, kTotal = kWidth * kStreams;
 constexpr int kDownParts = 16;            // the down product's K segments, an E4M3 activation scale each
 constexpr int kStreamColumns = kHcFp8StreamColumns;   // the widest window the dispatch sends to the stream route
-constexpr int kStreamKernelColumns = 2;   // the widest window the stream route's kernels take
+// the widest window the stream route's kernels take: a card with a 64 KB opt-in stages the down rows a quarter at a
+// time, which leaves room for four tokens' codes
+constexpr bool kStreamQuarters = basalt::core::kSmemOptIn < 96 * 1024;
+constexpr int kStreamKernelColumns = kStreamQuarters ? 4 : 2;
 
 enum class Route {
     Stream,         // up to kStreamKernelColumns tokens
     Encoded,        // the dispatch's encoded route: down_small a programmatic dependent of the combine
     EncodedPlain,   // down_small a plain launch after the combine
 };
+
+/// The widest window hc_fp8_mix_read sends to the stream route (0: none).
+int stream_window();
 
 /// The read with hc_fp8_mix_read's arguments on `route` (a.xq is not written); false when w_down or w_up has no copy.
 bool read_on(const HcFusedArgs& a, Route route, void* stream);

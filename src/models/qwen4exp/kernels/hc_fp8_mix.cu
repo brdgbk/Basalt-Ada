@@ -19,6 +19,7 @@
 // the block output are FP32 rows (the block output may be the routed experts' combine, formed here), the injection
 // coefficients are carried raw (gate 2 sigmoid(inj / 4) applied where read), the norm gain is the FP32 (1 + w), the
 // normalized rows the epilogues read are a BF16 copy the combine writes, and the mixed rows are FP32.
+#include "basalt/core/diag.hpp"
 #include "basalt/log.hpp"
 #include "basalt/kernels/fp8_tma/fp8_gemm.cuh"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -26,6 +27,7 @@
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
 #include "hc_fp8_mix_internal.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -146,7 +148,13 @@ void launch_stream_down(const Read& r, Mode mode, Scratch s, cudaStream_t stream
         const auto columns = [&]<bool Inject>() {
             switch (m) {
             case 1: return submit.template operator()<1, Inject>();
-            default: return submit.template operator()<2, Inject>();
+            case 2: return submit.template operator()<2, Inject>();
+            default:
+                if constexpr (kStreamKernelColumns >= 4) {
+                    if (m == 3) return submit.template operator()<3, Inject>();
+                    return submit.template operator()<4, Inject>();
+                }
+                return submit.template operator()<2, Inject>();
             }
         };
         if (r.inject != nullptr)
@@ -302,10 +310,11 @@ bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
     Mode mode{};
     if (!prepare_read(a, r, mode)) return false;
     const Scratch s = scratch();
-    // the stream route's down kernel stages more than a 64 KB opt-in holds: such a card takes the encoded route at
-    // every width (the same bits a token)
-    constexpr bool kStreamFits = stream_down_shared_bytes<kStreamColumns>() <= basalt::core::kSmemOptIn;
-    if (kStreamFits && a.T <= kStreamColumns)
+    // The stream route (two kernels) and the encoded route (four) give a token the same bits. A card with a 64 KB
+    // opt-in stages the stream route's down rows in quarters, which takes up to four tokens; until that is measured
+    // against the encoded route there, it takes the stream route only when --exp hc_stream=N (1..4) asks, for windows
+    // of up to N tokens.
+    if (a.T <= hi::stream_window())
         launch_stream(r, mode, s, stream);
     else
         launch_encoded(r, mode, s, stream, true);
@@ -315,6 +324,20 @@ bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
 }
 
 namespace hc_fp8_mix_internal {
+
+int stream_window() {
+    static_assert(stream_down_shared_bytes<kStreamKernelColumns>() <= basalt::core::kSmemOptIn);
+    static const int window = [] {
+        if constexpr (!kStreamQuarters) return kStreamColumns;
+        const int asked = (int) basalt::core::exp_flag("hc_stream", 0);
+        const int w = std::clamp(asked, 0, kStreamKernelColumns);
+        if (asked != 0)
+            basalt::log::info("basalt hc8", "the hyper-connection read takes its stream route for windows of up to %d "
+                              "tokens (--exp hc_stream=%d)", w, asked);
+        return w;
+    }();
+    return window;
+}
 
 bool read_on(const HcFusedArgs& a, Route route, void* stream_) {
     const cudaStream_t stream = (cudaStream_t) stream_;

@@ -1,4 +1,4 @@
-// src/models/qwen4exp/kernels/hc_fp8_mix_stream.cuh - the stream route of hc_fp8_mix.cu for one or two tokens:
+// src/models/qwen4exp/kernels/hc_fp8_mix_stream.cuh - the stream route of hc_fp8_mix.cu for a few tokens:
 // combine, codes, down product and SiLU in one kernel, on the encoded route's segments.
 #pragma once
 
@@ -11,7 +11,7 @@
 namespace basalt::kernels {
 namespace {
 
-// ---- m <= 2: the stream route ---------------------------------------------------------------------------------------
+// ---- m <= kStreamKernelColumns: the stream route ----------------------------------------------------------------
 //
 // The encoded route's arithmetic at a few tokens in two kernels, so a token's bits do not depend on its window's size:
 // its rows, E4M3 codes and segment scales are formed as combine_stream_encode forms them, its down partials are
@@ -24,9 +24,17 @@ using hi::kDownParts;
 constexpr int kDownSegmentK = G::kTotal / kDownParts, kDownSteps = kDownSegmentK / 32;
 constexpr int kDownRowsPerCta = 8, kDownWeightBytes = kDownRowsPerCta * G::kTotal;
 static_assert(kDownParts == Segment<16, 16>::kSegmentPartitions && G::kRank / kDownRowsPerCta == 32);
+// The down rows staged in phases of a few k32 steps of every K segment (hi::kStreamQuarters: four, so 16 KB of rows
+// and four tokens' codes fit a 64 KB opt-in). Each K segment's MMA chain stays one warp's, its accumulators carried
+// from phase to phase in registers, so the phases change when a step's rows arrive, never what a chain adds or in
+// which order.
+using hi::kStreamKernelColumns;
+constexpr int kDownPhases = hi::kStreamQuarters ? 4 : 1, kPhaseSteps = kDownSteps / kDownPhases;
+constexpr int kPhaseWeightBytes = kDownWeightBytes / kDownPhases;
+static_assert(kDownSteps % kDownPhases == 0);
 
 template <int Columns>
-constexpr int stream_down_shared_bytes() { return kDownWeightBytes + Columns * G::kTotal; }
+constexpr int stream_down_shared_bytes() { return kPhaseWeightBytes + Columns * G::kTotal; }
 
 // One CTA owns eight rank rows and every K segment.  Its 1024 threads form four 256-thread groups, a stream each, that
 // repeat combine_stream_encode's CTA for every token; warps 0..15 then run a K segment's MMA chain each.  The staged and
@@ -40,19 +48,24 @@ __global__ __launch_bounds__(1024, 1) void combine_stream_down(Inputs o, const s
     // Not down_small's `storage`: EDG reads same-named extern __shared__ arrays across one TU's kernels as one
     // entity, and 16 against its 128 is an error when nvcc's host compiler is clang.
     extern __shared__ __align__(16) unsigned char stream_storage[];
-    std::uint8_t* weights = stream_storage;                    // [part][k32 step][row][32], then the partials
-    std::uint8_t* codes = stream_storage + kDownWeightBytes;   // [Columns][K]
+    std::uint8_t* weights = stream_storage;                     // [part][phase's k32 step][row][32], then the partials
+    std::uint8_t* codes = stream_storage + kPhaseWeightBytes;   // [Columns][K]
     __shared__ float sums[Columns][4][8], inverse[Columns][4], maxima[Columns][32], dots[Columns][32], scales[Columns][Parts], inject_parts[Columns][Parts];
     const int tid = threadIdx.x, lane = tid % 32, warp = tid / 32, s = tid / 256, i = tid % 256;
     const int row0 = blockIdx.x * Rows;
-    // the CTA's down rows, before the wait
-    for (int c = tid; c < Rows * K / 16; c += 1024) {
-        const int g = c / (K / 16), kc = c % (K / 16);   // row, 16-byte chunk of the row
-        const int part = kc / (kDownSegmentK / 16), step = kc / 2 % kDownSteps, half = kc % 2;
-        cp_async<16, Cache::cg>(weights + ((part * kDownSteps + step) * Rows + g) * 32 + half * 16,
-                                down_codes + (std::size_t) (row0 + g) * K + kc * 16);
-    }
-    cp_commit();
+    // the CTA's down rows for phase `phase`'s k32 steps of every K segment (the first phase's before the wait)
+    const auto stage_phase = [&](int phase) {
+        constexpr int kRowChunks = Parts * kPhaseSteps * 2;   // a row's 16-byte chunks in a phase
+        for (int c = tid; c < Rows * kRowChunks; c += 1024) {
+            const int g = c / kRowChunks, rem = c % kRowChunks;   // row, its chunk in the phase
+            const int part = rem / (2 * kPhaseSteps), local = rem / 2 % kPhaseSteps, half = rem % 2;
+            const int step = phase * kPhaseSteps + local;
+            cp_async<16, Cache::cg>(weights + ((part * kPhaseSteps + local) * Rows + g) * 32 + half * 16,
+                                    down_codes + (std::size_t) (row0 + g) * K + part * kDownSegmentK + step * 32 + half * 16);
+        }
+        cp_commit();
+    };
+    stage_phase(0);
     const bool injects = Inject && blockIdx.x < 4;
     uint4 iw{};
     if (injects) iw = load_ldg<uint4>(inject_w + (blockIdx.x * 4 + s) * H + i * 8);
@@ -63,11 +76,19 @@ __global__ __launch_bounds__(1024, 1) void combine_stream_down(Inputs o, const s
     const bool writer = lane == (int) blockIdx.x;
     // The routed experts' combine once a feature (the four stream groups read the same block output), every pick's
     // loads in flight together; the stream groups read it from shared memory.
-    __shared__ __align__(16) float formed[M == Mode::Parts ? Columns : 1][M == Mode::Parts ? G::kWidth : 4];
+    // With the down rows in phases (hi::kStreamQuarters) a token's combine is held in its codes' 8 KB, which the codes
+    // overwrite only after the last combine8 below has read it and three barriers have passed.
+    constexpr bool kFormedInCodes = hi::kStreamQuarters;
+    static_assert(G::kWidth * sizeof(float) == G::kTotal);
+    __shared__ __align__(16) float formed_static[M == Mode::Parts && !kFormedInCodes ? Columns : 1]
+                                                [M == Mode::Parts && !kFormedInCodes ? G::kWidth : 4];
+    const auto formed = [&](int t) {
+        return kFormedInCodes ? reinterpret_cast<float*>(codes + t * K) : formed_static[kFormedInCodes ? 0 : t];
+    };
     if constexpr (M == Mode::Parts) {
         static_assert(G::kWidth == 2 * 1024);
 #pragma unroll
-        for (int t = 0; t < Columns; ++t) *reinterpret_cast<float2*>(&formed[t][2 * tid]) = parts2(o, t, 2 * tid);
+        for (int t = 0; t < Columns; ++t) *reinterpret_cast<float2*>(&formed(t)[2 * tid]) = parts2(o, t, 2 * tid);
         __syncthreads();
     }
     // The window's tokens run each phase together (every token's loads in flight at once, three barriers for the whole
@@ -77,7 +98,7 @@ __global__ __launch_bounds__(1024, 1) void combine_stream_down(Inputs o, const s
     for (int t = 0; t < Columns; ++t) {
         sum[t] = 0;
         combine8<M>(o, t, t * 4 + s, i * 8, v[t], sum[t], staged != nullptr && writer ? staged : nullptr,
-                    M == Mode::Parts ? formed[t] : nullptr);
+                    M == Mode::Parts ? formed(t) : nullptr);
         // block_reduce_sum<256> over the stream's group
         sum[t] = warp_reduce_sum(sum[t]);
         if (lane == 0) sums[t][s][i / 32] = sum[t];
@@ -145,25 +166,34 @@ __global__ __launch_bounds__(1024, 1) void combine_stream_down(Inputs o, const s
         for (int part = 0; part < Parts; ++part) dot += inject_parts[tid][part];
         inject_out[tid * 4 + blockIdx.x] = dot;
     }
-    cp_wait<0>();
-    __syncthreads();
     const int g = lane / 4, q = lane % 4;
     float c[4]{};
-    if (warp < Parts) {
 #pragma unroll
-        for (int j = 0; j < kDownSteps; ++j) {
-            const std::uint8_t* wf = weights + ((warp * kDownSteps + j) * Rows + g) * 32;
-            unsigned a0 = 0, a2 = 0;
-            if (g < Columns) {
-                const std::uint8_t* xr = codes + g * K + warp * kDownSegmentK + 32 * j;
-                a0 = *reinterpret_cast<const unsigned*>(xr + 4 * q);
-                a2 = *reinterpret_cast<const unsigned*>(xr + 16 + 4 * q);
+    for (int phase = 0; phase < kDownPhases; ++phase) {
+        if (phase > 0) {
+            __syncthreads();   // the previous phase's rows are read
+            stage_phase(phase);
+        }
+        cp_wait<0>();
+        __syncthreads();
+        if (warp < Parts) {
+#pragma unroll
+            for (int local = 0; local < kPhaseSteps; ++local) {
+                const int j = phase * kPhaseSteps + local;
+                const std::uint8_t* wf = weights + ((warp * kPhaseSteps + local) * Rows + g) * 32;
+                unsigned a0 = 0, a2 = 0;
+                if (g < Columns) {
+                    const std::uint8_t* xr = codes + g * K + warp * kDownSegmentK + 32 * j;
+                    a0 = *reinterpret_cast<const unsigned*>(xr + 4 * q);
+                    a2 = *reinterpret_cast<const unsigned*>(xr + 16 + 4 * q);
+                }
+                mma_fp8_e4m3(c[0], c[1], c[2], c[3], a0, 0U, a2, 0U, *reinterpret_cast<const unsigned*>(wf + 4 * q),
+                             *reinterpret_cast<const unsigned*>(wf + 16 + 4 * q));
             }
-            mma_fp8_e4m3(c[0], c[1], c[2], c[3], a0, 0U, a2, 0U, *reinterpret_cast<const unsigned*>(wf + 4 * q),
-                         *reinterpret_cast<const unsigned*>(wf + 16 + 4 * q));
         }
     }
     __syncthreads();   // the weights are read: their space takes the partials [part][Columns][Rows]
+    static_assert(kDownParts * Columns * Rows * sizeof(float) <= (std::size_t) kPhaseWeightBytes);
     float* partial = reinterpret_cast<float*>(stream_storage);
     if (warp < Parts && g < Columns) {
         partial[(warp * Columns + g) * Rows + 2 * q] = c[0];

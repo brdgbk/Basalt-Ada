@@ -25,8 +25,10 @@
 //
 //     build/hc_fp8_mix_ref_parity [--bench] [--reps N] [--dump FILE | --compare FILE]
 #include "../../../../src/models/qwen4exp/kernels/hc_fp8_mix_internal.hpp"
+#include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/models/qwen4exp/kernels/native_router.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
 
 #include <cuda_runtime.h>
@@ -465,6 +467,62 @@ XqCheck dispatch_xq(const Dev& d, int T, Mode mode, bool inject) {
     return x;
 }
 
+// The layer's router after the read, as record_layer launches it: the router GEMV over the window's mixed rows (alone,
+// and with the shared expert's gate row beside it), then the top-k, at every width 1..TM, us per launch
+void router_bench(cudaStream_t st, int reps) {
+    constexpr int kN = 48, kSets = 8;   // 8 router matrices of 512 x 2048 BF16: 16 MiB, past L2
+    const int64_t ne_max = 512;
+    std::vector<uint16_t> w((size_t) ne_max * H);
+    std::mt19937 rng(11);
+    std::normal_distribution<float> nd(0.f, .02f);
+    for (auto& x : w) x = bf16_bits(nd(rng));
+    std::vector<uint16_t*> wr(kSets), wg(kSets);
+    std::vector<uint16_t> gi((size_t) H);
+    for (auto& x : gi) x = bf16_bits(nd(rng));
+    for (int i = 0; i < kSets; ++i) {
+        wr[i] = upload(w);
+        wg[i] = upload(gi);
+    }
+    std::vector<float> xh((size_t) TM * H);
+    for (auto& x : xh) x = nd(rng) * 50.f;
+    float* x = upload(xh);
+    float *logits, *weights, *gate;
+    int32_t* ids;
+    CK(cudaMalloc(&logits, (size_t) TM * ne_max * 4));
+    CK(cudaMalloc(&weights, (size_t) TM * 16 * 4));
+    CK(cudaMalloc(&ids, (size_t) TM * 16 * 4));
+    CK(cudaMalloc(&gate, (size_t) TM * 4));
+    for (const auto [ne, k] : {std::pair<int, int>{256, 8}, std::pair<int, int>{512, 10}}) {
+        if (!native_router_supported(ne, k)) continue;
+        std::printf("\nbench: the router at %d experts, top %d, us per launch, %d launches in a graph; cold = %d matrices "
+                    "in turn\n", ne, k, kN, kSets);
+        std::printf("  T  gemv hot  gemv cold  +gate row cold  top-k\n");
+        for (int T = 1; T <= TM; ++T) {
+            double v[4];
+            for (int c = 0; c < 3; ++c)
+                v[c] = graph_us(st, kN, reps, [&] {
+                    for (int i = 0; i < kN; ++i) {
+                        const int set = c == 0 ? 0 : i % kSets;
+                        if (c == 2)
+                            bf16_gemv_fp32_mmvf_pair(x, H, wr[set], logits, ne, ne, wg[set], gate, 1, 1, H, T, st);
+                        else
+                            bf16_gemv_fp32_mmvf_multi(x, H, wr[set], logits, ne, H, ne, T, st);
+                    }
+                });
+            bf16_gemv_fp32_mmvf_multi(x, H, wr[0], logits, ne, H, ne, T, st);
+            v[3] = graph_us(st, kN, reps, [&] {
+                for (int i = 0; i < kN; ++i) native_router_multi(logits, ids, weights, T, ne, k, st, true);
+            });
+            std::printf("  %d  %8.2f  %9.2f  %14.2f  %5.2f\n", T, v[0], v[1], v[2], v[3]);
+        }
+    }
+    for (int i = 0; i < kSets; ++i) {
+        CK(cudaFree(wr[i]));
+        CK(cudaFree(wg[i]));
+    }
+    for (void* p : {(void*) x, (void*) logits, (void*) weights, (void*) gate, (void*) ids}) CK(cudaFree(p));
+}
+
 void bench(const Dev& d, int reps) {
     cudaStream_t st;
     CK(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking));
@@ -492,11 +550,22 @@ void bench(const Dev& d, int reps) {
         times(T, 0, v);
         if (T == 1) t1[0] = v[1], t1[1] = v[3];
         std::printf("  %d  %-7s  %9.2f  %10.2f  %9.2f  %10.2f   cold - T1 cold: %+.2f / %+.2f\n", T,
-                    T <= kStreamColumns ? "stream" : "encoded", v[0], v[1], v[2], v[3], v[1] - t1[0], v[3] - t1[1]);
+                    T <= hi::stream_window() ? "stream" : "encoded", v[0], v[1], v[2], v[3], v[1] - t1[0], v[3] - t1[1]);
     }
+    std::printf("\nbench: the stream route forced (two kernels) against the encoded route forced (four), the same reads; "
+                "stream - encoded per column\n");
+    std::printf("  T  block hot  block cold  parts hot  parts cold   stream - encoded\n");
+    for (int T = 1; T <= kStreamKernelColumns; ++T) {
+        double st_v[4], en_v[4];
+        times(T, 1, st_v);
+        times(T, 2, en_v);
+        std::printf("  %d  %9.2f  %10.2f  %9.2f  %10.2f   %+.2f %+.2f %+.2f %+.2f\n", T, st_v[0], st_v[1], st_v[2], st_v[3],
+                    st_v[0] - en_v[0], st_v[1] - en_v[1], st_v[2] - en_v[2], st_v[3] - en_v[3]);
+    }
+    router_bench(st, reps);
     std::printf("\nbench: the encoded route with down_small's plain launch, the same reads; plain - dispatch per column\n");
     std::printf("  T  block hot  block cold  parts hot  parts cold   plain - dispatch\n");
-    for (int T = kStreamColumns + 1; T <= TM; ++T) {
+    for (int T = hi::stream_window() + 1; T <= TM; ++T) {
         double v[4];
         times(T, 3, v);
         const double* e = dispatch[T];
@@ -564,7 +633,7 @@ int main_(int argc, char** argv) {
     int n = 0;
     cudaDeviceProp prop{};
     if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0 || cudaGetDeviceProperties(&prop, 0) != cudaSuccess ||
-        prop.major * 10 + prop.minor < 89) {
+        prop.major * 10 + prop.minor < (basalt::core::kCudaCC == 75 ? 75 : 89)) {   // the Turing build runs it too
         std::printf("hc_fp8_mix_ref_parity: no sm_89+ device\n");
         return 77;
     }
@@ -665,7 +734,8 @@ int main_(int argc, char** argv) {
             std::printf("mode %-5s inject %d: the dispatch's q8_1 rows at T 1..%d, bytes that differ from its mixed rows "
                         "quantized apart: %zu, bytes written past the window: %zu\n", mode_name(mode), inject, TM, xq_differ,
                         xq_past);
-            // the stream and encoded routes forced at T 1..2, out of place and in place: every output bitwise
+            // the stream and encoded routes forced at T 1..kStreamKernelColumns, out of place and in place: every output
+            // bitwise
             std::array<size_t, 4> total{};
             for (int T = 1; T <= kStreamKernelColumns; ++T)
                 for (bool in_place : {false, true}) {
@@ -675,9 +745,9 @@ int main_(int argc, char** argv) {
                     if (n[0] + n[1] + n[2] + n[3] != 0) fail(in_place ? "routes, in place" : "routes", mode, inject, T, -1);
                 }
             const std::string inj = inject ? std::to_string(total[2]) : "n/a";
-            std::printf("mode %-5s inject %d: stream vs encoded route forced at T 1..2 (out of place and in place), values "
+            std::printf("mode %-5s inject %d: stream vs encoded route forced at T 1..%d (out of place and in place), values "
                         "that differ in bits: R_out %zu, mixed %zu, inject %s, q8_1 bytes %zu\n", mode_name(mode), inject,
-                        total[0], total[1], inj.c_str(), total[3]);
+                        kStreamKernelColumns, total[0], total[1], inj.c_str(), total[3]);
             // the encoded route at T 1..8: down_small as a programmatic dependent against its plain launch
             std::array<size_t, 4> launches{};
             for (int T = 1; T <= TM; ++T)
