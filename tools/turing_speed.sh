@@ -6,14 +6,18 @@
 #   long     the server path's full fixtures: the default, the swaps off, and --max-context 32768
 #   swaps    the full fixtures with at most 4, 8, 16 and 24 adaptive swaps a round (8 is the default on a 2.9 GB/s link)
 #   stages   a server run with --decode-timing (whom the verify waited on) and one with --profile (the GPU stages)
-#   hc       the chat and prose fixtures with each of the three hyper-connection reads (--exp hc_read=1|2|3: plain,
-#            split, staged; the same bits, staged is the default)
+#   hc       the hyper-connection read's two routes (the same bits a token): first BUILD_DIR's hc_fp8_mix_ref_parity
+#            (the routes compared bit for bit, then us per read and per router launch at windows of 1..8 tokens), then
+#            the engine with the encoded route (the default) and with the stream route for windows of up to 2 and 4
+#            tokens (--exp hc_stream=2|4): the GPU stages' ms a window (--profile) and the fixtures' rates, in the
+#            order 0, 4, 2, 0 so a drift shows
 #
 #   tools/turing_speed.sh MODEL.basalt
 #
 # Environment: MAX_CONTEXT=N (default 65536, what tools/check_turing.sh picks for 11 GB), REPS=N (the short replies'
 # repetitions, default 3), LONG_REPS=N (the full fixtures', default 2), ONLY=LIST (some of oneshot,short,long,swaps,stages,hc;
-# default all, about 30 minutes; ONLY=stages,hc about 6), OUT=DIR (default turing-speed-DATE).
+# default all, about 40 minutes; ONLY=hc about 15), OUT=DIR (default turing-speed-DATE), BUILD_DIR=DIR (the test
+# programs' build, default build75).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -94,13 +98,39 @@ if want stages; then
       echo "(no such lines in ${out}/bench-${name})"
   done
 fi
-# the hyper-connection read: Turing copies the staged read's tiles synchronously, so the plain and split reads may beat it
-want hc && for v in 1 2 3; do
-  bench "hc-${v}" -t conv,prose -r "${LONG_REPS:-2}" -- "${engine[@]}" --exp "hc_read=${v}" --decode-timing
-  grep -ho 'the hyper-connection read runs as [a-z]*' "${out}/bench-hc-${v}"/*.log 2>/dev/null | head -n 1
-  grep -h 'basalt decode split' "${out}/bench-hc-${v}"/*.log 2>/dev/null | tail -n 2
-done
-
+# the hyper-connection read: the encoded route's four kernels against the stream route's two, which a 64 KB card
+# takes only when asked (--exp hc_stream=N)
+if want hc; then
+  echo
+  echo "=== hc kernels ($(date +%T))"
+  parity="${BUILD_DIR:-build75}/hc_fp8_mix_ref_parity"
+  if [[ -x "${parity}" ]]; then
+    "${parity}" --bench --reps 31 >"${out}/hc-kernels.txt" 2>&1
+    echo "exit $?"
+    grep -E 'stream vs encoded|^chain T|hc_fp8_mix_ref_parity:|^FAIL' "${out}/hc-kernels.txt" | head -n 40
+    sed -n '/^bench:/,$p' "${out}/hc-kernels.txt"
+  else
+    echo "(no ${parity}: build it with cmake --build ${BUILD_DIR:-build75} --target hc_fp8_mix_ref_parity)"
+  fi
+  for v in 0 4 2 0; do
+    n=$(( ${n:-0} + 1 ))
+    bench "hc-${v}-${n}" -t conv,struct -- "${engine[@]}" --exp "hc_stream=${v}" --profile --decode-timing
+    grep -ho 'the hyper-connection read takes its stream route[^(]*' "${out}/bench-hc-${v}-${n}"/*.log 2>/dev/null |
+      head -n 1
+    # a request's reply windows (not its first, solo window): its width, the read's two stages, the GPU total
+    lines='basalt decode (timing: [0-9]+ windows, slot|split|GPU stages)'
+    parts='(GDN|QSA) layers:|hc-read0 [0-9.]+|hc-read1\+router [0-9.]+|total [0-9.]+ ms/window'
+    grep -hE "${lines}" "${out}/bench-hc-${v}-${n}"/*.log 2>/dev/null | grep -v ' 1 windows' |
+      while IFS= read -r row; do
+        case "${row}" in
+          *'GPU stages'*) echo "  stages: $(grep -oE "${parts}" <<<"${row}" | paste -sd' ')" ;;
+          *timing*) echo "  $(grep -oE '[0-9]+ windows, slot 0, avg T [0-9.]+' <<<"${row}")" ;;
+          *) echo "  ${row#basalt decode }" ;;
+        esac
+      done
+    bench "hc-${v}-${n}-rate" -t conv,struct,prose -r "${REPS:-3}" -- "${engine[@]}" --exp "hc_stream=${v}"
+  done
+fi
 echo
 echo "=== summary (t/s; short = replies of at most 96 tokens; with -r above 1: mean +- deviation, the first run cold)"
 printf '%s\n' "${summary[@]}"

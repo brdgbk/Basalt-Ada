@@ -57,7 +57,7 @@ The summary lists each step as ok or failed and the `basalt serve` line with the
 ## Speed
 
 `tools/turing_speed.sh MODEL.basalt` times the settings the speed work compares and ends with one summary
-(about 30 minutes; `REPS`, `LONG_REPS` and `MAX_CONTEXT` change it, and `ONLY=stages,hc` runs just those parts).
+(about 40 minutes; `REPS`, `LONG_REPS` and `MAX_CONTEXT` change it, and `ONLY=hc` runs just that part, about 15).
 
 - **oneshot:** a 96-token start, twice each way. `link` is the default: an adaptive round swaps at most what the probed
   link carries beside a window (8 on a 2.9 GB/s eGPU). `full` is 96 a round, the one-shot default before; a one-shot
@@ -71,9 +71,14 @@ The summary lists each step as ok or failed and the `basalt serve` line with the
   runs the layer's VRAM experts beside it, so this is the most it can cost), and the rest of the window. Then the GPU
   stages (`basalt decode GPU stages`) and the host's phases. The stamps between stages slow it, so its rates are not
   the ones above, and the first run's split is the one to read. A large CPU share means faster GPU kernels gain little.
-- **hc:** the chat and prose fixtures with each hyper-connection read, `--exp hc_read=1`, `2` or `3` (plain, split,
-  staged). They give the same bits, and the engine takes staged when its check passes. Turing copies the staged
-  read's tiles synchronously, so this is where the plain or split read could be faster.
+- **hc:** the hyper-connection read at the 2048-wide shape (`hc_fp8_mix.cu`: E4M3 copies of its two matrices). First
+  `build75/hc_fp8_mix_ref_parity --bench` (`BUILD_DIR`): the read's stream route (two kernels) against its encoded
+  route (four) bit for bit at windows of 1 to 4 tokens, then us per read at 1 to 8 tokens on each route, and the
+  router's GEMV and top-k alone, so the `hc-read1+router` stage splits into its parts. Then the engine four times, in
+  the order `--exp hc_stream=0`, `4`, `2`, `0`: each with `--profile` for the two read stages' ms a window and once
+  more for the fixtures' rates. `0` is the default, the encoded route at every width; `N` takes the stream route for
+  windows of up to N tokens. The `--exp hc_read=1|2|3` switch picks among the BF16 reads, which this model's FP8 pack
+  does not run.
 
 ## How the kernels run on sm_75
 
@@ -91,11 +96,13 @@ Turing lacks several instructions the Ada kernels use. `include/basalt/kernels/t
 | `__reduce_*_sync`, `mbarrier` (GDN prompt) | shuffles; a shared-memory counter |
 
 A block may opt into 64 KB of shared memory on Turing (`basalt::core::kSmemOptIn`). Kernels pick fewer pipeline stages
-or smaller tiles where that is less than they ask for, and the hyper-connection read takes its encoded route at every
-window width. A stage only overlaps a copy with the products, and the copies are synchronous here, so fewer stages
-change no sums. The verify attention stages two of a span's four tiles, the draft attention over a wide window takes
-the chunked kernel, the wide pass of the int8 head decodes one 16-row tile a block, and the decode window products
-take two stages and at most four K slices.
+or smaller tiles where that is less than they ask for. The hyper-connection read's stream route stages its down rows a
+quarter of each K segment at a time there (each segment's chain of products unchanged), which fits four tokens, and
+takes it only on `--exp hc_stream=N`; by default the read takes its encoded route at every window width. A stage only
+overlaps a copy with the products, and the copies are synchronous here, so fewer stages change no sums. The verify
+attention stages two of a span's four tiles, the draft attention over a wide window takes the chunked kernel, the wide
+pass of the int8 head decodes one 16-row tile a block, and the decode window products take two stages and at most four
+K slices.
 
 The KV cache is int8 (the default here) or NVFP4: an FP16 cache's attention tiles do not fit, so `--kv fp16` is refused.
 
