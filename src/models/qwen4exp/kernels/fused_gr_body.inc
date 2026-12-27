@@ -871,13 +871,17 @@ void fused_gr_check() {
     int dev = 0;
     cudaGetDevice(&dev);
     if (dev < 0 || dev >= 64 || g_variant[dev].load() > 0) return;
-    const int want = kHcStaged;
+    // --exp hc_read=1|2|3 asks for the plain, split or staged read (all three give the same bits): a lower one is taken
+    // as asked, a higher one only when the check passes. Turing copies a staged tile synchronously, so whether staging
+    // still pays there is measured, not assumed.
+    const int asked = (int) basalt::core::exp_flag("hc_read", 0);
+    const int want = asked >= kHcPlain && asked <= kHcStaged ? asked : kHcStaged;
     bool okv[4];
     std::string why[4];
     const bool ran = fused_gr_selftest(okv, why);
     int use = kHcPlain;
     if (want >= kHcStaged && okv[kHcStaged]) use = kHcStaged;
-    else if (okv[kHcSplit]) use = kHcSplit;
+    else if (want >= kHcSplit && okv[kHcSplit]) use = kHcSplit;
     g_variant[dev].store(use);
     if (!ran)
         basalt::log::warn("basalt hc", "CUDA%d: the check of split/staged could not run (%s)", dev, why[0].c_str());

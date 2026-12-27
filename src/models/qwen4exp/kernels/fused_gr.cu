@@ -17,6 +17,7 @@
 #include <random>
 #include <string>
 #include <vector>
+#include "basalt/core/diag.hpp"
 #include "basalt/log.hpp"
 
 #include "basalt/models/qwen4exp/shape.hpp"
