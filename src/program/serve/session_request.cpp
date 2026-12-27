@@ -20,7 +20,7 @@ void SessionRequest::decode_stats_begin() {
     if (basalt::core::DecodeHostTiming::current != nullptr)
         adapt0_ = rt_.session().decode_adapt_stats();
     if (basalt::core::diagnostics().decode_timing || basalt::core::diagnostics().profile)
-        (void) rt_.session().decode_window_report(0);   // the start of the split complete_begin reports
+        (void) rt_.session().decode_window_report(0, 0.0);   // the start of the split complete_begin reports
     // the request begins: the baseline its expert counts are read against
     counts0_ = rt_.session().expert_counts();
     draft_log_ = basalt::core::diagnostics().draft_log.empty() ? nullptr : rt_.draft_log();

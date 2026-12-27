@@ -473,7 +473,7 @@ bool SessionRequest::yield_admission() {
 
 Flow SessionRequest::complete_begin() {
     if ((basalt::core::diagnostics().decode_timing || basalt::core::diagnostics().profile) && windows > 0) {
-        const std::string split = rt_.session().decode_window_report(windows);   // whom the verify waited on
+        const std::string split = rt_.session().decode_window_report(windows, timing_verify_);   // whom the verify waited on
         if (!split.empty()) basalt::log::raw("basalt decode split: %s\n", split.c_str());
     }
     if (!basalt::core::diagnostics().decode_timing || windows == 0) return Flow::proceed;

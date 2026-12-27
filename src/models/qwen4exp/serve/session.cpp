@@ -1,5 +1,6 @@
 // src/models/qwen4exp/serve/session.cpp - a slot as a session of the shared engine: its windows on the verifier, its kept
 // rows committed at once, its drafts from the drafter's store of the slot, its cells, state and prompt reads.
+#include "basalt/core/decode_split.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/log.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -875,32 +876,20 @@ basalt::core::DecodeHostTiming::AdaptStats Session::decode_adapt_stats() const {
             e_.adapt_worker_ns.load(std::memory_order_relaxed)};
 }
 
-// The single slot's decode windows since the last call, split by who the verify waited on: `wait` is the host waiting
-// for the GPU to reach each layer's CPU experts (the GPU's own work up to there), `pool` the CPU computing them (the GPU
-// runs the layer's VRAM experts beside it, then waits), and the rest the window's last layers and its sync.
-// With no windows (a request's decode begins) it only takes the counters as the start.
-std::string Session::decode_window_report(int64_t windows) {
+// The decode windows since the last call, split by whom the verify waited on (core/decode_split.hpp). The counters are
+// the engine's, so windows shared with other slots count their rows too. With no windows (a request's decode begins)
+// it only takes the counters as the start.
+std::string Session::decode_window_report(int64_t windows, double verify_ms) {
     const basalt::core::Verifier& v = e_.ver;
     const auto& d = e_.drive.d;
-    const SplitSnap now{v.ms_wait, v.ms_pool, v.ms_stage_run, d.multi_misses, d.cache_hits, d.pcie_experts};
-    if (windows <= 0) {
-        split0_ = now;
-        (void) e_.ver.profile_report();   // the prompt's windows are not the decode's
-        return {};
-    }
-    const SplitSnap& was = split0_;
-    const double w = (double) windows, wl = w * (double) e_.g.n_layers;
-    const double wait = std::max(0.0, now.wait - was.wait), pool = std::max(0.0, now.pool - was.pool);
-    const double run = std::max(0.0, now.run - was.run);
-    char b[400];
-    std::snprintf(b, sizeof b, "verify %.2f ms a window: GPU up to the CPU's experts %.2f, CPU experts %.2f (at most "
-                  "%.0f%% of the verify), the rest %.2f; per layer: %.2f CPU experts, %.2f VRAM hits, %.2f over PCIe",
-                  run / w, wait / w, pool / w, run > 0 ? 100.0 * pool / run : 0.0, std::max(0.0, run - wait - pool) / w,
-                  (double) (now.misses - was.misses) / wl, (double) (now.hits - was.hits) / wl,
-                  (double) (now.pcie - was.pcie) / wl);
+    const SplitSnap now{v.ms_wait, v.ms_pool, d.multi_misses, d.cache_hits, d.pcie_experts};
+    const SplitSnap was = split0_;
     split0_ = now;
-    std::string out = b;
-    const std::string pr = e_.ver.profile_report();   // --profile: the windows' GPU stages
+    const std::string pr = e_.ver.profile_report();   // --profile: the windows' GPU stages (read, so they start over)
+    if (windows <= 0) return {};
+    std::string out = basalt::core::decode_split_line({windows, e_.g.n_layers, verify_ms, now.wait - was.wait,
+                                                       now.pool - was.pool, now.misses - was.misses, now.hits - was.hits,
+                                                       now.pcie - was.pcie});
     if (!pr.empty()) out += "\nbasalt decode GPU stages (ms/window):" + pr;
     return out;
 }

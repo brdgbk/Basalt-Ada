@@ -500,6 +500,9 @@ void Runtime::end_slot(int b, const char* fin) {
                           (double) (adapt.worker_ns - timing.adapt0.worker_ns) / (w * 1e6),
                           (double) (adapt.in_bytes - timing.adapt0.in_bytes) / 1048576.0,
                           (double) (adapt.out_bytes - timing.adapt0.out_bytes) / 1048576.0);
+        // the slot's windows by whom the verify waited on (and --profile's GPU stages), from where the solo part ended
+        const std::string split = slot_session(b).decode_window_report(sl.windows, timing.verify_ms);
+        if (!split.empty()) basalt::log::raw("basalt decode split: %s\n", split.c_str());
     }
     if (!sl.sum_prompt.empty()) {   // the request's summary, as a solo request prints it
         if (sl.first_token_timing && sl.first_token_timing->emitted)
