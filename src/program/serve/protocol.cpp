@@ -57,6 +57,7 @@ void stall_report(std::FILE* f, uint64_t layers_during) {
         }
         if (auto fn = basalt::core::diag_pool_fn().load()) fn(f);
         if (auto fn = basalt::core::diag_verify_fn().load()) fn(f);
+        if (auto fn = basalt::core::diag_reads_fn().load()) fn(f);
         disk_wait_threads(f);
         const MemSample m = mem_sample();
         std::fprintf(f, "  memory: %llu MiB resident, %llu MiB %s, %llu MiB RAM available; %llu %s\n", m.rss_mib,
