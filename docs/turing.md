@@ -187,6 +187,24 @@ A list changes what is proposed, not which tokens the model accepts. Greedy repl
 keep the model's distribution, but the same seed can give another text. `--draft-vocab FILE` turns a list on; without it the
 server uses the pack's.
 
+## Another drafter
+
+`tools/turing_drafter.py MODEL.basalt OTHER...` times replies with other drafters beside the MTP one in use. OTHER is a drafter the
+pack holds (`dflash2`, `dmtp`) or another `.basalt` file. Each gets a fresh server and the 29 questions of
+[Draft vocabulary](#draft-vocabulary), with MODEL first and last, so the table shows the drift beside the changes. It writes to no
+model file. Words after `--` go to every server, such as `--draft-vocab FILE`. Neither block drafter has run on the 2080 Ti as a
+whole yet; one that does not start is named as failed and the run goes on.
+
+A retrained MTP layer of the same shape goes into a one-copy pack with the converter:
+
+```sh
+.venv/bin/python tools/convert/convert.py --splice PACK --mtp --checkpoint DIR --out NEW
+```
+
+DIR needs `config.json` and the shards that hold `mtp.*` tensors. PACK is only read, and every section keeps its size, so as many
+experts fit on the card as before. The drafter proposes and the model decides, so the model's weights and the distribution of
+its replies stay. Not yet measured on the card.
+
 ## Changes taken from upstream
 
 These came after the commit this branch started from (349ca9f79). Each is a commit of its own here. Upstream describes them all as
