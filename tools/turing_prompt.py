@@ -212,19 +212,28 @@ class Server:
             time.sleep(0.5)
         raise RuntimeError(f"the server was not ready after {start_s:.0f} s; see {self.log}")
 
-    def chat(self, text: str, max_tokens: int, seed: int) -> dict:
+    def reply(self, text: str, max_tokens: int, seed: int, **more) -> dict:
+        """The whole answer to a chat whose only message is `text`."""
         r = http(self.url + "/v1/chat/completions", {
             "model": self.model, "messages": [{"role": "user", "content": text}], "max_tokens": max_tokens, "seed": seed,
-            **SAMPLING})
+            **SAMPLING, **more})
         if not r.get("timings"):
             raise RuntimeError("the reply carries no `timings`; is this server older than the sm75 branch?")
-        return r["timings"]
+        return r
 
-    def count(self, text: str) -> int:
+    def chat(self, text: str, max_tokens: int, seed: int) -> dict:
+        return self.reply(text, max_tokens, seed)["timings"]
+
+    def tokens(self, text: str) -> list[int]:
+        return http(self.url + "/tokenize", {"content": text})["tokens"]
+
+    def prompt_tokens(self, text: str) -> list[int]:
         """The tokens of a chat whose only message is `text`, as the model reads it."""
         chat = {"messages": [{"role": "user", "content": text}], "enable_thinking": False}
-        p = http(self.url + "/apply-template", chat)["prompt"]
-        return len(http(self.url + "/tokenize", {"content": p})["tokens"])
+        return self.tokens(http(self.url + "/apply-template", chat)["prompt"])
+
+    def count(self, text: str) -> int:
+        return len(self.prompt_tokens(text))
 
     def stop(self):
         for sig, wait in ((signal.SIGINT, 60), (signal.SIGTERM, 20), (signal.SIGKILL, 20)):

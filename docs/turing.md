@@ -143,6 +143,32 @@ expert slots; `routing`, `cpu wait` and `end` are where the host waited (the GPU
 `copied`, `ahead`, `used` and `on cpu` count experts over all layers. `--again DIR` prints the tables of a finished run once
 more. A run made at 09b0669 needs it: each of its settings also counted the reads of the starts before it.
 
+## Draft vocabulary
+
+The MTP drafter proposes only the tokens of a list in the pack (24,000, chosen from English requests and coding sessions) and up
+to 512 more that the conversation brought up. On the card 57% of the drafts are kept in Japanese replies and 65% in English
+ones. `tools/turing_draft_vocab.py MODEL.basalt` finds out whether the list is a reason, and whether a list that covers Japanese
+helps. Stop the running server first.
+
+1. The model answers 36 Japanese requests. The tool counts the tokens the drafter could not propose when they came (neither in
+   the list nor in the conversation so far) and works out about how much a list without that gap could give at most. Under 2%
+   (`--stop-below`) it ends there.
+2. It answers 144 more, and the tokens the list lacks go into two new ones: `add` scores them at every draft step beside the
+   list's own, `tier` makes them the added tier, scored for 32 windows after one of them came. `--lists add2000,tier4000` keeps
+   only the most used ones. Both keep the whole old list, so English and code lose nothing but the time for the added rows.
+3. Each list, with the pack's own first and last, gets a fresh server and 29 questions that were not used to make a list: 20 in
+   Japanese, 3 in English, 3 for code, 3 for tool calls, twice each. The table gives the rate's mean change over the questions
+   with its standard error, and the last lines name the list to use, if one is clearly faster and slows no other group.
+
+At 108 tokens a second the first step takes about 3 minutes and the whole run about 30.
+
+The added tier has not run on Turing before. The gap is counted from the reply's text: the model's likeliest tokens of each
+window also take context rows, which the count does not see, and it takes a token of either tier as listed.
+
+A list changes what is proposed, not which tokens the model accepts. Greedy replies are the same with any list, and sampled ones
+keep the model's distribution, but the same seed can give another text. `--draft-vocab FILE` turns a list on; without it the
+server uses the pack's.
+
 ## Changes taken from upstream
 
 These came after the commit this branch started from (349ca9f79). Each is a commit of its own here. Upstream describes them all as
