@@ -157,11 +157,20 @@ On the card 57% of the drafts are kept in Japanese replies and 65% in English on
 Japanese replies (temperature 0.7, top_p 0.8) the pack's list lacked 0.2% of the tokens when they came, so filling it could give
 about 0.1%. That count took a token of the added tier as always readable, which it is not; the tool now follows the tier.
 
-Whether the length costs is not measured. If Japanese keeps the added tier open, a step reads 218 MB where a list of about 30,000
-tokens takes 61. At the card's 616 GB/s that is 0.25 ms or more a step, about 0.6 of a window's 16.4 ms at 2.4 steps, or 4%. If
-the tier stays shut it is under 1%. A shorter list also lacks more tokens, which takes some of that back.
+The length does cost. Japanese keeps the added tier open 99% of the time, so a step read 106,106 rows. Measured on the card on
+December 29 (29 questions, twice each; the change is from the mean of the pack's first and last start):
 
-`tools/turing_draft_vocab.py MODEL.basalt` measures it. Stop the running server first.
+| List | Rows a step | Japanese | Drafts kept, Japanese | English | Code | Tool calls |
+| --- | --- | --- | --- | --- | --- | --- |
+| the pack's, first and last | 106,122 and 106,140 | 106.5 and 106.7 tok/s | 57.0% and 56.8% | 116.0 and 118.3 | 138.5 and 139.0 | 154.1 and 133.5 |
+| `short`, 31,000 tokens | 31,284 | 112.9, +5.7% +/- 0.8 | 56.7% | +1.8% +/- 1.7 | +0.7% +/- 2.1 | -3.9% +/- 5.7 |
+| `ship`, 24,000 tokens | 24,512 | 105.5, -1.4% +/- 0.9 | 46.2% | +1.0% +/- 3.0 | -7.4% +/- 2.7 | -2.2% +/- 5.4 |
+
+`short` is the list to use. `ship` lacked 43% of the Japanese tokens when they came and `short` 4.5%. Tool calls are undecided:
+the pack's own two starts were 15% apart, on 3 questions. Code replies kept fewer drafts with `short`, 67% against 71%, at the
+same speed.
+
+`tools/turing_draft_vocab.py MODEL.basalt` makes the lists and measures them. Stop the running server first.
 
 1. The model answers 36 Japanese requests. The tool counts the tokens the list lacked when they came and the rows a step read.
    It ends there when a list without gaps could give less than 2% (`--stop-below`) and the pack's list is not long.
@@ -172,7 +181,7 @@ the tier stays shut it is under 1%. A shorter list also lacks more tokens, which
    Japanese, 3 in English, 3 for code, 3 for tool calls, twice each. The table gives the rate's mean change over the questions
    with its standard error, and the last lines name the list to use, if one is clearly faster and slows no other group.
 
-At 108 tokens a second the first step takes about 3 minutes and the whole run about 30.
+At 108 tokens a second the first step takes about 3 minutes and the whole run about 30; the one above took 27.
 
 A list changes what is proposed, not which tokens the model accepts. Greedy replies are the same with any list, and sampled ones
 keep the model's distribution, but the same seed can give another text. `--draft-vocab FILE` turns a list on; without it the
