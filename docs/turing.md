@@ -157,6 +157,9 @@ arithmetic, so replies differ only as two runs of one build do.
 | ef33fb92 | the CPU pool's threads start on different experts | always on |
 | 7824d29b | with one slot a prompt read keeps its own buffers where it left 1 GiB free before | always on |
 
+On a 2.3 GHz server Xeon with 3 workers, the two CPU changes together took an expert's single row from 111 to 71 us, two rows
+from 48 to 42 us each and 64 rows from 16.0 to 14.9 us each. Replies mostly send the CPU one or two rows an expert.
+
 None is measured on the card yet. To compare them with the build before them, keep that build's engine and time both:
 
 ```sh
