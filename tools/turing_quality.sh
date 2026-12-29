@@ -7,6 +7,8 @@
 #
 #   tools/turing_quality.sh MODEL.basalt [REF.safetensors]
 #
+# COMPARE="ENGINE FLAGS" scores each set twice, without and with those flags: the same card, pack and conversations.
+#
 # REF defaults to ref_qwen4_35b_assistant.safetensors beside the model, fetched from the jesdga/basalt-quality-v2
 # dataset on Hugging Face when it is not there, and checked against its published SHA-256. Environment: ONLY=LIST (some
 # of pack,short,long; default all), OUT=DIR (default turing-quality-DATE), REF_URL=URL (where to fetch the reference).
@@ -68,16 +70,29 @@ quality() {   # quality NAME BENCH_ARGS... -- ENGINE_FLAGS...: one engine start,
     --logs "${out}/bench-${name}" "$@" | tee "${out}/bench-${name}.txt"
 }
 
+compare() {   # compare NAME ARGS...: the set, and once more with COMPARE's flags
+  quality "$@"
+  [[ -n "${COMPARE:-}" ]] || return 0
+  local name=$1
+  shift
+  # shellcheck disable=SC2086  # flags, split at the spaces
+  quality "${name}-compare" "$@" ${COMPARE}
+}
+
 # the published table: RTX 5090, every expert in VRAM, release 403d679576 (docs/precision/qwen4-35b-a3b.md)
-want short && quality short --quality-max-context 5120 -- --kv int8 --spec 0 --max-context 5120
+want short && compare short --quality-max-context 5120 -- --kv int8 --spec 0 --max-context 5120
 # the long set's rows, scored alone; the published runs give no number for them on their own
-want long && quality long --quality-min-context 5120 --quality-max-context 36864 -- --kv int8 --spec 0 --max-context 36864
+want long && compare long --quality-min-context 5120 --quality-max-context 36864 -- --kv int8 --spec 0 --max-context 36864
 
 echo
 echo "=== summary"
-for name in short long; do
+[[ -n "${COMPARE:-}" ]] && echo "-compare: with ${COMPARE}"
+for name in short short-compare long long-compare; do
   [[ -f "${out}/bench-${name}.txt" ]] || continue
   echo "${name}:"
+  # the prompts read in batches, and how much of them the CPU computed (the engine's own lines)
+  grep -rhoE 'prompt read parts: [0-9]+ tokens.* on the CPU with [0-9]+ rows' "${out}/bench-${name}" 2>/dev/null |
+    awk '{ t += $4; r += $(NF-1); if ($(NF-1) > 0) c++ } END { if (NR) printf "  prompt reads %d (%d tokens), %d with rows on the CPU: %d rows of %d\n", NR, t, c, r, t * 320 }'
   grep -E '^(rows|KLD mean|  median|same top-1|PPL|quality suite failed)' "${out}/bench-${name}.txt" | sed 's/^/  /'
 done
 echo "published, short (410 conversations): KLD mean 0.07141 +/- 0.00381, median 0.000409, p99 1.188, same top-1 93.66 +/- 0.26%, PPL ratio 1.0468 +/- 0.0027"

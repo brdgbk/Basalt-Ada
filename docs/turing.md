@@ -93,12 +93,23 @@ share gives the CPU only those with 8 or fewer.
 
 `--exp prefill_cpu_rows=N` drops that limit. The CPU takes the experts with the fewest rows until it and the link would end
 together, where one copy counts as N rows on the CPU. N is a constant, not a clock, so the same prompt is split the same way
-each time. 0, the default, is the fixed share. It has not been measured on a card yet.
+each time. 0, the default, is the fixed share. On the same card and CPU, beside the two flags above, medians of 3 reads in ms:
+
+| Prompt tokens | 500 | 1000 | 2000 | 3000 |
+| --- | --- | --- | --- | --- |
+| N = 0 | 1437 | 1885 | 2470 | 2770 |
+| N = 24 | 897 | 1305 | 1728 | 2069 |
+| N = 48 | 712 | 1054 | 1453 | 1750 |
+| N = 96 | 557 | 843 | 1213 | 1562 |
+
+Replies kept their rate (105 to 106 tok/s). Copies are nearly all of such a read: with N = 0 the engine's run fits 18 ms and
+0.65 ms for each expert copied, at all four lengths within 11 ms. The best N lies where the CPU becomes the later of the two,
+and depends on both the link and the CPU.
 
 | Setting | Flags beside the everyday start |
 | --- | --- |
 | `everyday`, `everyday-again` | `--prefill-cpu-share 1 --short-read 256`; the second run, last, shows how far the numbers move by themselves |
-| `cpu24`, `cpu48`, `cpu96` | these and `--exp prefill_cpu_rows=24`, `48`, `96` |
+| `cpuN` | these and `--exp prefill_cpu_rows=N`; by default for N = 24, 48 and 96 |
 | `original`, `share1` | neither flag, or only `--prefill-cpu-share 1`; with `--only` |
 | `workers11`, `workers15` | `--pool-workers 11` and `15`; with `--only` |
 
@@ -108,9 +119,10 @@ median read of each length and its change from `everyday`. A change within the `
 `turing-prompt-DATE`. The CPU rounds an expert differently from the GPU, so a reply's text can differ between settings.
 
 The last table comes from the engine log's `prompt read parts` line of each batched read. `lend` is making room among the
-expert slots; `routing`, `cpu wait` and `end` are where the host waited (the GPU's own work shows there); `draft` is the
-draft layer's K/V, `n-gram` its table's rows and `outside` the rest of the engine's prompt time. `copied`, `ahead`, `used`
-and `on cpu` count experts over all layers.
+expert slots; `routing`, `cpu wait` and `end` are where the host waited (the GPU's own work and the copies show there);
+`draft` is the draft layer's K/V, `n-gram` its table's rows and `outside` the rest of the engine's prompt time. `resident`,
+`copied`, `ahead`, `used` and `on cpu` count experts over all layers. `--again DIR` prints the tables of a finished run once
+more. A run made at 09b0669 needs it: each of its settings also counted the reads of the starts before it.
 
 ## Quality
 
@@ -125,6 +137,13 @@ checked against its SHA-256, and the pack's own SHA-256 says whether it is the p
   them, so the score covers that path too.
 - **long:** the 7 long conversations alone (8K to 31K tokens), `--quality-min-context 5120 --quality-max-context 36864`.
   The published runs give no number for them on their own, so read them against this run's short set.
+
+`COMPARE="ENGINE FLAGS"` scores each set once more with those flags. The long set is the short way to check
+`prefill_cpu_rows`: its prompts are read in batches, and the summary says how many of their rows the CPU computed.
+
+```sh
+ONLY=long COMPARE="--prefill-cpu-share 1 --exp prefill_cpu_rows=96" tools/turing_quality.sh MODEL.basalt
+```
 
 ## A fine-tune's projections in the same pack
 

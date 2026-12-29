@@ -2,11 +2,13 @@
 """Times how long Qwen4 on a Turing card reads Japanese prompts, one server start a setting (docs/turing.md, "Prompts").
 
   python3 tools/turing_prompt.py MODEL.basalt [--only LIST] [-- SERVER_ARGS...]
+  python3 tools/turing_prompt.py --again DIR      the tables of a finished run once more, from its results.json and logs
 
   everyday        --kv int8 --drafter mtp --max-context 65536 --ple-io direct --prefill-cpu-share 1 --short-read 256
-  cpu24, 48, 96   everyday with --exp prefill_cpu_rows=24, 48 or 96: the prompt's experts are split between the CPU and
-                  the link so that both end together, one copy over the link counted as that many rows on the CPU
+  cpuN            everyday with --exp prefill_cpu_rows=N, N = 24, 48 and 96 by default: the prompt's experts are split
+                  between the CPU and the link so that both end together, one copy over the link counted as N rows on the CPU
   everyday-again  everyday once more, last: how far it moved from the first run is the noise and drift of the numbers
+                  (any setting takes -again)
   original, share1, workers11, workers15  only with --only: everyday without its last two flags, with only the first of
                   them, and with --pool-workers 11 and 15
 
@@ -23,7 +25,6 @@ import json
 import os
 import random
 import re
-import shutil
 import signal
 import statistics
 import subprocess
@@ -41,10 +42,6 @@ BASE = ["--kv", "int8", "--drafter", "mtp", "--max-context", "65536", "--ple-io"
 EVERYDAY = ["--prefill-cpu-share", "1", "--short-read", "256"]
 SETTINGS = {
     "everyday": EVERYDAY,
-    "cpu24": [*EVERYDAY, "--exp", "prefill_cpu_rows=24"],
-    "cpu48": [*EVERYDAY, "--exp", "prefill_cpu_rows=48"],
-    "cpu96": [*EVERYDAY, "--exp", "prefill_cpu_rows=96"],
-    "everyday-again": EVERYDAY,
     "original": [],
     "share1": EVERYDAY[:2],
     "workers11": [*EVERYDAY, "--pool-workers", "11"],
@@ -120,6 +117,14 @@ SENTENCES = """\
 """.splitlines()
 
 
+def setting(name: str) -> list[str] | None:
+    """The flags of a setting beside BASE, or None for a name that is none."""
+    name = name.removesuffix("-again")
+    if m := re.fullmatch(r"cpu(\d+)", name):
+        return [*EVERYDAY, "--exp", f"prefill_cpu_rows={m[1]}"]
+    return SETTINGS.get(name)
+
+
 def http(url: str, body: dict | None = None, timeout: float = 600) -> dict:
     r = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
                                headers={"Content-Type": "application/json"})
@@ -159,6 +164,7 @@ class Server:
     def __init__(self, command: list[str], port: int, log: Path, start_s: float):
         self.url, self.log = f"http://127.0.0.1:{port}", log
         self.out = open(log, "wb")
+        self.stamp = time.strftime("%m-%d %H:%M:%S")
         self.proc = subprocess.Popen(command, stdout=self.out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=ROOT,
                                      start_new_session=True)
         try:
@@ -212,9 +218,12 @@ class Server:
         self.out.close()
 
     def keep_engine_log(self, to: Path):
+        """This start's lines of the engine log: the server adds to one file a model, whatever start or day wrote it."""
         m = re.search(r"\[server\] engine log: (.+)", self.text())
         if m and (ROOT / m.group(1).strip()).is_file():
-            shutil.copyfile(ROOT / m.group(1).strip(), to)
+            lines = (ROOT / m.group(1).strip()).read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            before = [i for i, x in enumerate(lines) if re.match(r"\d\d-\d\d \d\d:\d\d:\d\d ", x) and x[:14] < self.stamp]
+            to.write_text("".join(lines[before[-1] + 1 if before else 0:]), encoding="utf-8")
 
 
 PARTS = re.compile(r"prompt read parts: (\d+) tokens, (\d+) chunks; lend ([\d.]+) ms, run ([\d.]+) ms \(routing waits ([\d.]+), "
@@ -238,7 +247,7 @@ def read_parts(log: str, lengths) -> dict:
 def parts_table(results: dict, lengths) -> str:
     """Where each batched read's time went; "outside" is what the engine's prompt time holds beside the lending and the run."""
     times = ("lend", "routing", "cpu wait", "end", "draft", "n-gram", "other", "outside")
-    counts = ("copied", "ahead", "used", "on cpu", "cpu rows")
+    counts = ("resident", "copied", "ahead", "used", "on cpu", "cpu rows")
     out = [f"{'read parts, ms':24}" + "".join(f"{c:>9}" for c in times + counts)]
     for name, r in results.items():
         for n in lengths:
@@ -313,14 +322,30 @@ def table(results: dict, lengths) -> str:
     return "\n".join(out)
 
 
+def again(folder: Path) -> int:
+    """The tables of a finished run. Its engine logs may each hold the starts before it too (runs up to 09b0669)."""
+    results = json.loads((folder / "results.json").read_text(encoding="utf-8"))
+    earlier = ""
+    for name, r in results.items():
+        r["reads"] = {int(n): t for n, t in r["reads"].items()}
+        r["parts"] = {}
+        if (log := folder / f"engine-{name}.log").is_file():
+            text = log.read_text(encoding="utf-8", errors="replace")
+            r["parts"] = read_parts(text.removeprefix(earlier), r["reads"])
+            earlier = text
+    print(f"=== summary of {folder}\n{table(results, list(next(iter(results.values()))['reads']))}")
+    return 0
+
+
 def parse(argv: list[str]) -> argparse.Namespace:
     extra = []
     if "--" in argv:
         cut = argv.index("--")
         argv, extra = argv[:cut], argv[cut + 1:]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("model", type=Path)
-    ap.add_argument("--only", metavar="LIST", help=f"some of {','.join(SETTINGS)}; changes are from the first")
+    ap.add_argument("model", type=Path, nargs="?")
+    ap.add_argument("--again", type=Path, metavar="DIR", help="only print the tables of the run in DIR, counted afresh")
+    ap.add_argument("--only", metavar="LIST", help=f"some of cpuN,{','.join(SETTINGS)}; changes are from the first")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--lengths", default=",".join(map(str, LENGTHS)), metavar="N,N")
     ap.add_argument("--reply-tokens", type=int, default=400)
@@ -330,6 +355,12 @@ def parse(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--out", type=Path, default=Path(time.strftime("turing-prompt-%Y%m%d-%H%M%S")))
     a = ap.parse_args(argv)
     a.extra = extra
+    if a.again:
+        if not (a.again / "results.json").is_file():
+            ap.error(f"--again {a.again}: no results.json there")
+        return a
+    if a.model is None:
+        ap.error("which MODEL.basalt?")
     try:
         a.lengths = [int(n) for n in a.lengths.split(",")]
     except ValueError:
@@ -337,8 +368,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     if min(a.lengths) < 40 or a.rounds < 1:
         ap.error("--lengths from 40 tokens up, --rounds from 1")
     a.names = a.only.split(",") if a.only else list(DEFAULT)
-    if unknown := [n for n in a.names if n not in SETTINGS]:
-        ap.error(f"--only {','.join(unknown)}: the settings are {', '.join(SETTINGS)}")
+    if unknown := [n for n in a.names if setting(n) is None]:
+        ap.error(f"--only {','.join(unknown)}: the settings are cpuN, {', '.join(SETTINGS)}")
     for p, what in ((a.model, "the model"), (a.basalt, "the engine")):
         if not p.is_file():
             ap.error(f"{what} {p} is no file")
@@ -354,6 +385,8 @@ def wait_card_free(limit: int, seconds: float) -> int | None:
 
 def main(argv=None) -> int:
     a = parse(sys.argv[1:] if argv is None else argv)
+    if a.again:
+        return again(a.again)
     used = card_used_mib()
     if used is not None and used > USED_MIB:
         print(f"the card has {used} MiB in use: stop the running server first, or the memory plan and the numbers are off",
@@ -368,9 +401,9 @@ def main(argv=None) -> int:
     results, prompts, failed = {}, {}, []
     try:
         for name in a.names:
-            print(f"\n=== {name} ({time.strftime('%H:%M:%S')}) {' '.join(SETTINGS[name])}", flush=True)
+            print(f"\n=== {name} ({time.strftime('%H:%M:%S')}) {' '.join(setting(name))}", flush=True)
             command = [str(a.basalt.resolve()), "serve", str(a.model.resolve()), *BASE, "--host", "127.0.0.1",
-                       "--port", str(a.port), *a.extra, *SETTINGS[name]]
+                       "--port", str(a.port), *a.extra, *setting(name)]
             server = None
             try:
                 server = Server(command, a.port, out / f"server-{name}.log", a.start_timeout)

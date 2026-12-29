@@ -25,6 +25,8 @@ STAND_IN = textwrap.dedent('''\
         f.write(json.dumps(args) + "\\n")
     if os.environ.get("BROKEN") in args:
         sys.exit("unknown flag")
+    with open(os.environ["ENGINE_LOG"], "a") as f:      # one file for every start, as the server's
+        f.write("".join(time.strftime("%m-%d %H:%M:%S ") + x + "\\n" for x in os.environ["LINES"].splitlines()))
     print("[server] engine log: " + os.environ["ENGINE_LOG"], flush=True)
     per = 1.0 if "--exp" in args else 2.0
     asked = []
@@ -70,11 +72,11 @@ class RunTest(unittest.TestCase):
         exe.write_text(STAND_IN.format(python=sys.executable))
         exe.chmod(0o755)
         model.write_text("")
-        log.write_text(ENGINE_LOG)
+        log.write_text("01-01 00:00:00 " + PARTS.format(299, 9999.0))
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        env = {"SEEN": str(self.dir / "seen"), "ENGINE_LOG": str(log), **env}
+        env = {"SEEN": str(self.dir / "seen"), "ENGINE_LOG": str(log), "LINES": ENGINE_LOG, **env}
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, env), mock.patch.object(P, "card_used_mib", return_value=used), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -100,17 +102,31 @@ class RunTest(unittest.TestCase):
         self.assertRegex(out, r"cpu48 +40 \(-50%\) +300 \(-50%\)")
         self.assertRegex(out, r"drift +\+0% +\+0%")
         self.assertRegex(out, r"everyday-again +100\.0 +50\.0% +2\.00")
-        self.assertEqual((self.dir / "out" / "engine-cpu48.log").read_text(), ENGINE_LOG)
+        self.assertEqual((self.dir / "out" / "engine-cpu48.log").read_text().count("an engine line"), 1)
         # the engine's lines of about 300 tokens, not the one of 120; 20 or 30 of the 600 ms are outside its lending and run
-        self.assertRegex(out, r"everyday 300 +70 +300 +100 +40 +30 +20 +10 +30 +900 +200 +150 +700 +4000\n")
+        self.assertRegex(out, r"everyday 300 +70 +300 +100 +40 +30 +20 +10 +30 +5000 +900 +200 +150 +700 +4000\n")
         self.assertNotIn("everyday 40 ", out)
 
+    def test_again_counts_each_start_alone(self):
+        run = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        reads = {"300": [{"prompt_n": 300, "prompt_ms": 700.0}]}
+        reply = {"tok_s": 1.0, "kept": 0.5, "drafts": 1.0}
+        (run / "results.json").write_text(json.dumps({n: {"reads": reads, "reply": reply} for n in ("everyday", "cpu24")}))
+        first = PARTS.format(300, 10.0) * 3
+        (run / "engine-everyday.log").write_text(first)
+        (run / "engine-cpu24.log").write_text(first + PARTS.format(300, 50.0) * 3)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(P.main(["--again", str(run)]), 0)
+        self.assertRegex(out.getvalue(), r"everyday 300 +10 +300")
+        self.assertRegex(out.getvalue(), r"cpu24 300 +50 +300")
+
     def test_a_setting_that_does_not_start_leaves_the_others(self):
-        code, out, _ = self.run_it("--only", "original,workers11,share1", BROKEN="--pool-workers")
+        code, out, _ = self.run_it("--only", "original,workers11,cpu144", BROKEN="--pool-workers")
         self.assertEqual(code, 1)
         self.assertIn("exit code 1", out)
         self.assertIn("failed: workers11", out)
-        self.assertEqual(sorted(json.loads((self.dir / "out" / "results.json").read_text())), ["original", "share1"])
+        self.assertEqual(sorted(json.loads((self.dir / "out" / "results.json").read_text())), ["cpu144", "original"])
 
     def test_a_card_in_use_is_refused(self):
         code, _, err = self.run_it(used=9000)
