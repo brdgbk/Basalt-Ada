@@ -322,7 +322,7 @@ bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
     // opt-in stages the stream route's down rows in quarters, which takes up to four tokens; until that is measured
     // against the encoded route there, it takes the stream route only when --exp hc_stream=N (1..4) asks, for windows
     // of up to N tokens.
-    static const bool fuse_q8 = basalt::core::exp_flag("hc_q8", 0) != 0;   // off until measured on the card
+    static const bool fuse_q8 = basalt::core::exp_flag("hc_q8", 0) != 0;   // off: no gain on a 2080 Ti
     const bool streamed = a.T <= hi::stream_window(), q8_done = fuse_q8 && !streamed && a.xq != nullptr && a.T <= 16;
     if (streamed)
         launch_stream(r, mode, s, stream);

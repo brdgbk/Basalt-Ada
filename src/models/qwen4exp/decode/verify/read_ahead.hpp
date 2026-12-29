@@ -13,7 +13,7 @@
 
 namespace basalt::core::verify_detail {
 
-// below sm_90 the read-ahead is a launch of its own beside the combine: off until measured on the card (--exp read_ahead=1)
+// below sm_90 the read-ahead is a launch of its own beside the combine: off, no gain on a 2080 Ti (--exp read_ahead=1)
 inline bool read_ahead_on() {
     static const bool on = basalt::core::exp_flag("read_ahead", 0) != 0;
     return on;

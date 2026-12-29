@@ -145,8 +145,8 @@ more. A run made at 09b0669 needs it: each of its settings also counted the read
 
 ## Changes taken from upstream
 
-These came after the commit this branch started from (349ca9f79). Each is a commit of its own here. All of them keep the
-arithmetic, so replies differ only as two runs of one build do.
+These came after the commit this branch started from (349ca9f79). Each is a commit of its own here. Upstream describes them all as
+keeping the arithmetic.
 
 | Upstream | What changes | Switch |
 | --- | --- | --- |
@@ -160,12 +160,29 @@ arithmetic, so replies differ only as two runs of one build do.
 On a 2.3 GHz server Xeon with 3 workers, the two CPU changes together took an expert's single row from 111 to 71 us, two rows
 from 48 to 42 us each and 64 rows from 16.0 to 14.9 us each. Replies mostly send the CPU one or two rows an expert.
 
-None is measured on the card yet. To compare them with the build before them, keep that build's engine and time both:
+On the 2080 Ti none of them made replies faster. `tools/turing_prompt.py MODEL.basalt --before bin/basalt-before` against the
+engine of 596e5b8 (Qwen4-35B-A3B ja-clean, two rounds of six Japanese and three English replies; changes from the mean of the
+old engine's first and last start, which were 1.0% and 0.6% apart):
 
-```sh
-cp bin/basalt bin/basalt-before     # before pulling and building
-tools/turing_prompt.py MODEL.basalt --before bin/basalt-before
-```
+| Setting | Japanese tok/s | ms/window | drafts/window | English tok/s | ms/window | drafts/window |
+| --- | --- | --- | --- | --- | --- | --- |
+| old engine, first and last | 109.2, 108.1 | 16.36, 16.52 | 1.39 | 118.6, 117.8 | 20.33, 20.46 | 2.17 |
+| new engine | 108.6 (-0.0%) | 16.44 | 1.39 | 118.1 (-0.1%) | 20.42 | 2.17 |
+| `read_ahead=1` | 107.2 (-1.3%) | 16.18 | 1.30 | 117.3 (-0.8%) | 19.51 | 2.01 |
+| `hc_q8=1` | 108.4 (-0.2%) | 16.47 | 1.39 | 118.1 (-0.1%) | 20.41 | 2.17 |
+| both | 107.2 (-1.3%) | 16.19 | 1.30 | 117.2 (-0.8%) | 19.52 | 2.01 |
+| both, `--pool-workers 11` | 106.9 (-1.6%) | 16.23 | 1.30 | 116.8 (-1.2%) | 19.59 | 2.01 |
+
+- The old engine, the new one and `hc_q8=1` kept the same share of drafts and read every prompt with the same split of experts,
+  as builds with the same results would.
+- `read_ahead=1` did not: it offered fewer drafts and split the prompts' experts differently, the same way in all three
+  starts that had it. Its windows are shorter by about what the missing drafts cost, so they show no gain from L2. Whether its
+  results differ in bits here or only the time at which experts change places does is not known. Leave it off.
+- Prompts of 500 to 3000 tokens moved by at most 3%. `read_ahead=1` made 100 tokens 9% slower (337 to 368 ms).
+- The CPU changes' gain on the Xeon did not carry over. The reason is not measured.
+
+The output of `hc_fp8_mix_ref_parity` and `dec_commit_parity` for this build has not been seen, so the bits are not
+confirmed on the card.
 
 Left out: 0a7208ec (router and expert plan in one launch) needs every expert in VRAM and about 99 KB of shared memory a block;
 66f715ca2 (int8 prompt experts below sm_100) touches prompts only and collides with this branch's own path; 13b68d82 (worker count
