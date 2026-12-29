@@ -120,23 +120,53 @@ without, same top-1 94.56% against 94.34%, so no measurable change. The CPU comp
 80 to 3000 tokens N = 144 gives it 6 to 23%, which no score covers yet. It is the arithmetic that replies already use for the
 experts the card lacks.
 
-| Setting | Flags beside the everyday start |
+| Setting | Flags |
 | --- | --- |
-| `everyday`, `everyday-again` | `--prefill-cpu-share 1 --short-read 256`; the second run, last, shows how far the numbers move by themselves |
-| `cpuN` | these and `--exp prefill_cpu_rows=N`; by default for N = 24, 48 and 96; `cpuN-readM` sets `--short-read M` |
-| `original`, `share1` | neither flag, or only `--prefill-cpu-share 1`; with `--only` |
-| `workers11`, `workers15` | `--pool-workers 11` and `15`; with `--only` |
+| `everyday` | `--prefill-cpu-share 1 --exp prefill_cpu_rows=144` beside `--kv int8 --drafter mtp --max-context 65536 --ple-io direct` |
+| `before` | the same flags on the engine of `--before ENGINE`, a build of an earlier commit |
+| `cpuN`, `cpuN-readM` | `prefill_cpu_rows=N`, and with `--short-read M` |
+| `original`, `share1` | neither flag, or only `--prefill-cpu-share 1` |
+| `SETTING+ahead`, `+q8`, `+workersN` | the setting with `--exp read_ahead=1`, `--exp hc_q8=1`, `--pool-workers N`; they combine |
+| `SETTING-again` | the setting once more, last: how far the numbers move by themselves |
 
-Each start also answers six Japanese questions, for the reply rate and the share of drafts kept. The summary gives the
-median read of each length and its change from `everyday`. A change within the `drift` row says nothing. `--rounds N`,
-`--lengths N,N`, `--only LIST` and flags after `--` change the run; `results.json` and the logs stay in
-`turing-prompt-DATE`. The CPU rounds an expert differently from the GPU, so a reply's text can differ between settings.
+The tables above come from runs up to 596e5b8, whose `everyday` was `--prefill-cpu-share 1 --short-read 256`.
+
+Each start also answers six Japanese and three English questions, `--reply-rounds` times (2), for the reply rate, the ms a
+decode window and the share of drafts kept. A window's ms moves less than the rate, which also carries how many drafts were
+kept. The summary gives the median read of each length and its change from the first setting. A change within the `drift` row
+says nothing. `--rounds N`, `--lengths N,N`, `--only LIST` and flags after `--` change the run; `results.json` and the logs
+stay in `turing-prompt-DATE`. The CPU rounds an expert differently from the GPU, so a reply's text can differ between settings.
 
 The last table comes from the engine log's `prompt read parts` line of each batched read. `lend` is making room among the
 expert slots; `routing`, `cpu wait` and `end` are where the host waited (the GPU's own work and the copies show there);
 `draft` is the draft layer's K/V, `n-gram` its table's rows and `outside` the rest of the engine's prompt time. `resident`,
 `copied`, `ahead`, `used` and `on cpu` count experts over all layers. `--again DIR` prints the tables of a finished run once
 more. A run made at 09b0669 needs it: each of its settings also counted the reads of the starts before it.
+
+## Changes taken from upstream
+
+These came after the commit this branch started from (349ca9f79). Each is a commit of its own here. All of them keep the
+arithmetic, so replies differ only as two runs of one build do.
+
+| Upstream | What changes | Switch |
+| --- | --- | --- |
+| 0d7ee9770 | while a layer waits for the CPU's experts, the next layer's weights are read into L2 | `--exp read_ahead=1`, off |
+| 714ed48f, its `hc_fp8_mix` part | the hyper-connection read of up to 16 tokens writes its q8_1 rows itself: a launch less a read | `--exp hc_q8=1`, off |
+| f99ebc95, f07c2143 | fewer barriers in that read's combine and down kernels | always on |
+| 7e561fd5 | NVFP4 rows on AVX-512 read the activation in the order of the weights | always on |
+| ef33fb92 | the CPU pool's threads start on different experts | always on |
+| 7824d29b | with one slot a prompt read keeps its own buffers where it left 1 GiB free before | always on |
+
+None is measured on the card yet. To compare them with the build before them, keep that build's engine and time both:
+
+```sh
+cp bin/basalt bin/basalt-before     # before pulling and building
+tools/turing_prompt.py MODEL.basalt --before bin/basalt-before
+```
+
+Left out: 0a7208ec (router and expert plan in one launch) needs every expert in VRAM and about 99 KB of shared memory a block;
+66f715ca2 (int8 prompt experts below sm_100) touches prompts only and collides with this branch's own path; 13b68d82 (worker count
+by trial) collides in ten files, and `--pool-workers` already sets the count by hand; 14f77c08 changes a route Turing does not take.
 
 ## Quality
 
@@ -156,7 +186,7 @@ checked against its SHA-256, and the pack's own SHA-256 says whether it is the p
 `prefill_cpu_rows`: its prompts are read in batches, and the summary says how many of their rows the CPU computed.
 
 ```sh
-ONLY=long COMPARE="--prefill-cpu-share 1 --exp prefill_cpu_rows=96" tools/turing_quality.sh MODEL.basalt
+ONLY=long COMPARE="--prefill-cpu-share 1 --exp prefill_cpu_rows=144" tools/turing_quality.sh MODEL.basalt
 ```
 
 ## A fine-tune's projections in the same pack
