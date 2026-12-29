@@ -26,6 +26,7 @@
 //
 //     build/hc_fp8_mix_ref_parity [--bench] [--reps N] [--dump FILE | --compare FILE]
 #include "../../../../src/models/qwen4exp/kernels/hc_fp8_mix_internal.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -623,12 +624,14 @@ void bench(const Dev& d, int reps) {
 }
 
 int main_(int argc, char** argv) {
+    basalt::core::diagnostics().exp["hc_q8"] = 1;   // the read writes its q8_1 rows itself; --no-hc-q8: a launch after it
     bool do_bench = false;
     std::string dump, compare;
     int reps = 21;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--bench") do_bench = true;
+        else if (a == "--no-hc-q8") basalt::core::diagnostics().exp["hc_q8"] = 0;
         else if (a == "--dump" && i + 1 < argc) dump = argv[++i];
         else if (a == "--compare" && i + 1 < argc) compare = argv[++i];
         else if (a == "--reps" && i + 1 < argc) reps = std::max(1, std::atoi(argv[++i]));

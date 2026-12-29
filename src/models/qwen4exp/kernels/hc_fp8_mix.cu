@@ -221,7 +221,8 @@ void launch_encoded_segments(const Read& r, Scratch s, cudaStream_t stream, bool
                                    s.controls + controls, r.inject_out, m));
 }
 
-void launch_encoded(const Read& r, Mode mode, Scratch s, cudaStream_t stream, bool dependent_down) {
+void launch_encoded(const Read& r, Mode mode, Scratch s, cudaStream_t stream, bool dependent_down,
+                    void* xq = nullptr) {
     const int m = r.in.columns;
     const bool inject = r.inject != nullptr;
     with_mode(mode, [&]<Mode M>() {
@@ -246,7 +247,14 @@ void launch_encoded(const Read& r, Mode mode, Scratch s, cudaStream_t stream, bo
     // the up product in tiles of 16 columns (or 4x16 weight-cached for m > 16), for every window width the same bits a column
     using Sg = Segment<16, 16>;
     using S = GroupedUpSchedule<Sg, 16>;
-    if (m <= 80) {
+    if (m <= 16 && xq != nullptr) {   // the q8_1 rows of the mixed row in the same launch
+        using SQ = GroupedUpQ8Schedule<Sg>;
+        constexpr auto kernel = grouped_up_q8_kernel<Sg, false>;
+        const int bytes = prepare_shared<SQ::kSharedBytes, kernel>();
+        FP8_TMA_CUDA_CHECK(launch_dependent({dim3(G::kTotal / SQ::kBlockRows), dim3(SQ::kThreads), std::size_t(bytes), stream},
+                                            kernel, ucodes, uscales, r.up.codes, reinterpret_cast<const Bf*>(r.up.scales), output,
+                                            (const float*) nullptr, (const float*) nullptr, (float*) nullptr, xq));
+    } else if (m <= 80) {
         constexpr auto kernel = grouped_up_kernel<Sg, 16, false>;
         const int bytes = prepare_shared<S::kSharedBytes, kernel>();
         FP8_TMA_CUDA_CHECK(launch_dependent({dim3(G::kTotal / S::kBlockRows, (unsigned) div_up(m, 16)), dim3(S::kThreads),
@@ -314,11 +322,13 @@ bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
     // opt-in stages the stream route's down rows in quarters, which takes up to four tokens; until that is measured
     // against the encoded route there, it takes the stream route only when --exp hc_stream=N (1..4) asks, for windows
     // of up to N tokens.
-    if (a.T <= hi::stream_window())
+    static const bool fuse_q8 = basalt::core::exp_flag("hc_q8", 0) != 0;   // off until measured on the card
+    const bool streamed = a.T <= hi::stream_window(), q8_done = fuse_q8 && !streamed && a.xq != nullptr && a.T <= 16;
+    if (streamed)
         launch_stream(r, mode, s, stream);
     else
-        launch_encoded(r, mode, s, stream, true);
-    if (a.xq != nullptr) native_quantize_q8_1(a.mixed, a.xq, a.n_embd, a.T, stream);
+        launch_encoded(r, mode, s, stream, true, q8_done ? a.xq : nullptr);
+    if (a.xq != nullptr && !q8_done) native_quantize_q8_1(a.mixed, a.xq, a.n_embd, a.T, stream);
     FP8_TMA_CUDA_CHECK(cudaGetLastError());
     return true;
 }
