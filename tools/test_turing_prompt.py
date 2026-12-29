@@ -121,6 +121,12 @@ class RunTest(unittest.TestCase):
         self.assertRegex(out.getvalue(), r"everyday 300 +10 +300")
         self.assertRegex(out.getvalue(), r"cpu24 300 +50 +300")
 
+    def test_names(self):
+        self.assertEqual(P.setting("cpu144-read64-again"),
+                         ["--prefill-cpu-share", "1", "--short-read", "64", "--exp", "prefill_cpu_rows=144"])
+        self.assertEqual(P.setting("everyday-again"), P.EVERYDAY)
+        self.assertIsNone(P.setting("cpu"))
+
     def test_a_setting_that_does_not_start_leaves_the_others(self):
         code, out, _ = self.run_it("--only", "original,workers11,cpu144", BROKEN="--pool-workers")
         self.assertEqual(code, 1)

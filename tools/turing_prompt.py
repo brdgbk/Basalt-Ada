@@ -7,6 +7,7 @@
   everyday        --kv int8 --drafter mtp --max-context 65536 --ple-io direct --prefill-cpu-share 1 --short-read 256
   cpuN            everyday with --exp prefill_cpu_rows=N, N = 24, 48 and 96 by default: the prompt's experts are split
                   between the CPU and the link so that both end together, one copy over the link counted as N rows on the CPU
+  cpuN-readM      cpuN with --short-read M in place of 256
   everyday-again  everyday once more, last: how far it moved from the first run is the noise and drift of the numbers
                   (any setting takes -again)
   original, share1, workers11, workers15  only with --only: everyday without its last two flags, with only the first of
@@ -120,8 +121,8 @@ SENTENCES = """\
 def setting(name: str) -> list[str] | None:
     """The flags of a setting beside BASE, or None for a name that is none."""
     name = name.removesuffix("-again")
-    if m := re.fullmatch(r"cpu(\d+)", name):
-        return [*EVERYDAY, "--exp", f"prefill_cpu_rows={m[1]}"]
+    if m := re.fullmatch(r"cpu(\d+)(?:-read(\d+))?", name):
+        return [*EVERYDAY[:-1], m[2] or EVERYDAY[-1], "--exp", f"prefill_cpu_rows={m[1]}"]
     return SETTINGS.get(name)
 
 
@@ -345,7 +346,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", type=Path, nargs="?")
     ap.add_argument("--again", type=Path, metavar="DIR", help="only print the tables of the run in DIR, counted afresh")
-    ap.add_argument("--only", metavar="LIST", help=f"some of cpuN,{','.join(SETTINGS)}; changes are from the first")
+    ap.add_argument("--only", metavar="LIST", help=f"some of cpuN,cpuN-readM,{','.join(SETTINGS)}; changes are from the first")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--lengths", default=",".join(map(str, LENGTHS)), metavar="N,N")
     ap.add_argument("--reply-tokens", type=int, default=400)
@@ -369,7 +370,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
         ap.error("--lengths from 40 tokens up, --rounds from 1")
     a.names = a.only.split(",") if a.only else list(DEFAULT)
     if unknown := [n for n in a.names if setting(n) is None]:
-        ap.error(f"--only {','.join(unknown)}: the settings are cpuN, {', '.join(SETTINGS)}")
+        ap.error(f"--only {','.join(unknown)}: the settings are cpuN, cpuN-readM, {', '.join(SETTINGS)}")
     for p, what in ((a.model, "the model"), (a.basalt, "the engine")):
         if not p.is_file():
             ap.error(f"{what} {p} is no file")

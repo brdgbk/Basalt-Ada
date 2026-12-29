@@ -101,15 +101,26 @@ each time. 0, the default, is the fixed share. On the same card and CPU, beside 
 | N = 24 | 897 | 1305 | 1728 | 2069 |
 | N = 48 | 712 | 1054 | 1453 | 1750 |
 | N = 96 | 557 | 843 | 1213 | 1562 |
+| N = 144 | 483 | 746 | 1123 | 1464 |
+| N = 192 | 477 | 744 | 1153 | 1650 |
 
 Replies kept their rate (105 to 106 tok/s). Copies are nearly all of such a read: with N = 0 the engine's run fits 18 ms and
 0.65 ms for each expert copied, at all four lengths within 11 ms. The best N lies where the CPU becomes the later of the two,
-and depends on both the link and the CPU.
+and depends on both the link and the CPU: 144 here.
+
+With it `--short-read 256` no longer pays. Decode windows read 250 tokens in 838 ms, longer than the 483 ms that 500 tokens now
+take in one batch, so leave the limit at its default of 64. Below 150 tokens the two have not been compared
+(`--only cpu144,cpu144-read64 --lengths 80,100,150,250`).
+
+Quality with N = 192 (the setting that gives the CPU most) on the long set below: KLD 0.0502 +/- 0.0027 against 0.0497 +/- 0.0028
+without, same top-1 94.56% against 94.34%, so no measurable change. The CPU computed 1.2% of those prompts' rows; in prompts of
+500 to 3000 tokens N = 144 gives it 6 to 12%, which no score covers yet. It is the arithmetic that replies already use for the
+experts the card lacks.
 
 | Setting | Flags beside the everyday start |
 | --- | --- |
 | `everyday`, `everyday-again` | `--prefill-cpu-share 1 --short-read 256`; the second run, last, shows how far the numbers move by themselves |
-| `cpuN` | these and `--exp prefill_cpu_rows=N`; by default for N = 24, 48 and 96 |
+| `cpuN` | these and `--exp prefill_cpu_rows=N`; by default for N = 24, 48 and 96; `cpuN-readM` sets `--short-read M` |
 | `original`, `share1` | neither flag, or only `--prefill-cpu-share 1`; with `--only` |
 | `workers11`, `workers15` | `--pool-workers 11` and `15`; with `--only` |
 
