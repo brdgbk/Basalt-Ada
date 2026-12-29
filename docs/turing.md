@@ -3,7 +3,8 @@
 The `sm75` branch builds Basalt-Ada for a Turing GPU of compute capability 7.5 (RTX 20-series, such as the RTX 2080 Ti).
 A build is for one compute capability, so a 7.5 build runs on Turing only and an 8.9 build is unchanged.
 
-The first target is Qwen4-35B-A3B with its MTP draft. DFlash 2 and image input are not covered yet.
+The first target is Qwen4-35B-A3B with its MTP draft. DFlash 2 runs but is slower there
+([Another drafter](#another-drafter)). Image input is not covered yet.
 
 ## Building
 
@@ -192,8 +193,8 @@ server uses the pack's.
 `tools/turing_drafter.py MODEL.basalt OTHER...` times replies with other drafters beside the MTP one in use. OTHER is a drafter the
 pack holds (`dflash2`, `dmtp`) or another `.basalt` file. Each gets a fresh server and the 29 questions of
 [Draft vocabulary](#draft-vocabulary), with MODEL first and last, so the table shows the drift beside the changes. It writes to no
-model file. Words after `--` go to every server, such as `--draft-vocab FILE`. Neither block drafter has run on the 2080 Ti as a
-whole yet; one that does not start is named as failed and the run goes on.
+model file. Words after `--` go to every server, such as `--draft-vocab FILE`. One that does not start is named as failed and the run
+goes on.
 
 A retrained MTP layer of the same shape goes into a one-copy pack with the converter:
 
@@ -203,7 +204,21 @@ A retrained MTP layer of the same shape goes into a one-copy pack with the conve
 
 DIR needs `config.json` and the shards that hold `mtp.*` tensors. PACK is only read, and every section keeps its size, so as many
 experts fit on the card as before. The drafter proposes and the model decides, so the model's weights and the distribution of
-its replies stay. Not yet measured on the card.
+its replies stay.
+
+Measured on the card on December 30, every start with `short.i32` of [Draft vocabulary](#draft-vocabulary); 29 questions, twice
+each, the change from the mean of the first and last start:
+
+| Drafter | Japanese | Drafts kept, Japanese | English | Code | Tool calls |
+| --- | --- | --- | --- | --- | --- |
+| the pack's MTP, first and last | 113.4 and 113.0 tok/s | 55.9% and 56.7% | 118.5 and 117.0 | 137.5 and 139.7 | 161.0 and 141.7 |
+| MTP retrained on Japanese | 119.7, +5.8% +/- 0.8 | 65.8% | +0.0% +/- 1.6 | +6.2% +/- 1.5 | +12.3% +/- 1.7 |
+| the pack's DFlash 2 | 102.1, -10.3% +/- 1.1 | 53.1% | -2.8% +/- 2.8 | +2.6% +/- 2.0 | -17.5% +/- 5.6 |
+
+The retrained layer is the `mtp.*` tensors of
+[Qwen4-35B-A3B-Tegiwa-JA-uncensored](https://huggingface.co/rSalone/Qwen4-35B-A3B-Tegiwa-JA-uncensored) (Apache-2.0, shards 31 to
+33), spliced into the ja-clean pack; nothing else of that model is used. It is the one to use. It left the same 4,046 experts on
+the card. The tool-call numbers are weak: the pack's own two starts were 13% apart. DMTP has not run on the card.
 
 ## Changes taken from upstream
 
