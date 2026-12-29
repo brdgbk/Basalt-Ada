@@ -85,6 +85,7 @@ bool Prefill::Run::finish() {
     // stage can return while later GPUs are still processing the previous chunk.
     ss.ple_prev[0] = prev[0];
     ss.ple_prev[1] = prev[1];
+    const auto t_wait = Clock::now();
     if (cudaStreamSynchronize(m.cs) != cudaSuccess) {
         err = std::string("prefill: ") + cudaGetErrorString(cudaGetLastError());
         return false;
@@ -94,6 +95,7 @@ bool Prefill::Run::finish() {
         err = std::string("prefill: expert copy stream: ") + cudaGetErrorString(cst);
         return false;
     }
+    owner.stats_.ms_end_wait += ms_since(t_wait);
     // The drains run at the top of a chunk or layer: after the last layer's work, nothing else would.
     if (!core::cuda_drain_error("an error was first seen after the prompt read's last layer")) {
         err = "prefill: a CUDA error was pending after the last layer";

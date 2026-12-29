@@ -1,6 +1,7 @@
 #pragma once
 
 #include "state.hpp"
+#include "cpu_split.hpp"
 #include "layout.hpp"
 #include "stream_copy.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
@@ -92,6 +93,7 @@ struct Prefill::Run::Chunk {
     int finish();
     const uint8_t* remote_blob(int64_t l, int32_t e) { return run.remote_blob(l, e); }
     void copy_ahead(int64_t L);
+    CpuSplitCost cpu_split_cost() const;
     // the consumer's side: entry k's copy is on the copy stream (the thread issued it), then k is given back
     void wait_issued(size_t k) {
         while (a_issued.load(std::memory_order_acquire) <= k) std::this_thread::yield();

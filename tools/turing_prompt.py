@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Times how long Qwen4 on a Turing card reads Japanese prompts, one server start a setting (docs/turing.md, "Prompts").
 
-  python3 tools/turing_prompt.py MODEL.basalt [--workers] [-- SERVER_ARGS...]
+  python3 tools/turing_prompt.py MODEL.basalt [--only LIST] [-- SERVER_ARGS...]
 
-  base          the everyday start: --kv int8 --drafter mtp --max-context 65536 --ple-io direct
-  share1        with --prefill-cpu-share 1: the CPU computes every streamed prompt expert that has 8 rows or fewer
-                (default 0.6 of them), so fewer cross the link
-  share1-short  share1 with --short-read 256: prompts of up to 256 tokens (default 64) are read through decode windows
-  base-again    base once more, last: how far it moved from the first run is the noise and drift of the numbers
-  workers11, workers15 (only with --workers)  base with --pool-workers 11 and 15, for the reply rates
+  everyday        --kv int8 --drafter mtp --max-context 65536 --ple-io direct --prefill-cpu-share 1 --short-read 256
+  cpu24, 48, 96   everyday with --exp prefill_cpu_rows=24, 48 or 96: the prompt's experts are split between the CPU and
+                  the link so that both end together, one copy over the link counted as that many rows on the CPU
+  everyday-again  everyday once more, last: how far it moved from the first run is the noise and drift of the numbers
+  original, share1, workers11, workers15  only with --only: everyday without its last two flags, with only the first of
+                  them, and with --pool-workers 11 and 15
 
 Each start answers six Japanese questions (thinking off, temperature 0.7, top_p 0.8: the reply rate and the share of drafts
 kept), then reads prompts of about 40 to 3000 tokens, --rounds times each. The prompts are the same for every setting and
@@ -38,17 +38,20 @@ sys.path.insert(0, str(ROOT / "tools"))
 from japanese_check import QUESTIONS  # noqa: E402
 
 BASE = ["--kv", "int8", "--drafter", "mtp", "--max-context", "65536", "--ple-io", "direct"]
-SHARE = ["--prefill-cpu-share", "1"]
+EVERYDAY = ["--prefill-cpu-share", "1", "--short-read", "256"]
 SETTINGS = {
-    "base": [],
-    "share1": SHARE,
-    "share1-short": [*SHARE, "--short-read", "256"],
-    "base-again": [],
-    "workers11": ["--pool-workers", "11"],
-    "workers15": ["--pool-workers", "15"],
+    "everyday": EVERYDAY,
+    "cpu24": [*EVERYDAY, "--exp", "prefill_cpu_rows=24"],
+    "cpu48": [*EVERYDAY, "--exp", "prefill_cpu_rows=48"],
+    "cpu96": [*EVERYDAY, "--exp", "prefill_cpu_rows=96"],
+    "everyday-again": EVERYDAY,
+    "original": [],
+    "share1": EVERYDAY[:2],
+    "workers11": [*EVERYDAY, "--pool-workers", "11"],
+    "workers15": [*EVERYDAY, "--pool-workers", "15"],
 }
-WORKERS = ("workers11", "workers15")
-LENGTHS = (40, 100, 250, 500, 1000, 3000)
+DEFAULT = ("everyday", "cpu24", "cpu48", "cpu96", "everyday-again")
+LENGTHS = (100, 500, 1000, 2000, 3000)
 SAMPLING = {"temperature": 0.7, "top_p": 0.8, "enable_thinking": False}
 ASKED = (1, 2, 5, 6, 10, 13)            # of QUESTIONS, for the reply rate
 USED_MIB = 1000                         # more than this in use on the card before a start: something else runs on it
@@ -214,6 +217,37 @@ class Server:
             shutil.copyfile(ROOT / m.group(1).strip(), to)
 
 
+PARTS = re.compile(r"prompt read parts: (\d+) tokens, (\d+) chunks; lend ([\d.]+) ms, run ([\d.]+) ms \(routing waits ([\d.]+), "
+                   r"CPU waits ([\d.]+), end waits ([\d.]+), draft layer ([\d.]+), n-gram ([\d.]+), other (-?[\d.]+)\); experts: "
+                   r"(\d+) resident, (\d+) copied \((\d+) ahead, (\d+) of them used\), (\d+) on the CPU with (\d+) rows")
+PART_NAMES = ("tokens", "chunks", "lend", "run", "routing", "cpu wait", "end", "draft", "n-gram", "other", "resident",
+              "copied", "ahead", "used", "on cpu", "cpu rows")
+
+
+def read_parts(log: str, lengths) -> dict:
+    """The engine's own account of its batched reads: the median of each part for the reads of about each length."""
+    rows: dict[int, list] = {n: [] for n in lengths}
+    for m in PARTS.finditer(log):
+        v = [float(x) for x in m.groups()]
+        n = min(lengths, key=lambda n: abs(n - v[0]))
+        if 0.9 * n <= v[0] <= n:
+            rows[n].append(v)
+    return {n: dict(zip(PART_NAMES, map(statistics.median, zip(*r)), strict=True)) for n, r in rows.items() if r}
+
+
+def parts_table(results: dict, lengths) -> str:
+    """Where each batched read's time went; "outside" is what the engine's prompt time holds beside the lending and the run."""
+    times = ("lend", "routing", "cpu wait", "end", "draft", "n-gram", "other", "outside")
+    counts = ("copied", "ahead", "used", "on cpu", "cpu rows")
+    out = [f"{'read parts, ms':24}" + "".join(f"{c:>9}" for c in times + counts)]
+    for name, r in results.items():
+        for n in lengths:
+            if p := r.get("parts", {}).get(n):
+                p = {**p, "outside": median_ms(r, n) - p["lend"] - p["run"]}
+                out.append(f"{f'{name} {n}':24}" + "".join(f"{p[c]:>9.0f}" for c in times + counts))
+    return "\n".join(out) if len(out) > 1 else ""
+
+
 def reply_rate(rows: list[dict]) -> dict:
     ms, n = sum(t["predicted_ms"] for t in rows), sum(t["predicted_n"] for t in rows)
     offered, kept = sum(t.get("draft_n") or 0 for t in rows), sum(t.get("draft_n_accepted") or 0 for t in rows)
@@ -257,23 +291,25 @@ def median_ms(result: dict, n: int) -> float:
 
 
 def table(results: dict, lengths) -> str:
-    """The medians a setting, each with its change from base: the mean of base and base-again where both ran."""
-    bases = [results[k] for k in ("base", "base-again") if k in results]
+    """The medians a setting, each with its change from the reference: the first setting, or the mean of its two runs."""
+    first = next(iter(results))
+    refs = [k for k in (first, f"{first}-again") if k in results]
     out = [f"{'prompt read, ms':16}" + "".join(f"{f'{n} tokens':>16}" for n in lengths)]
     for name, r in results.items():
         cells = []
         for n in lengths:
-            ms, ref = median_ms(r, n), [median_ms(b, n) for b in bases]
-            change = "" if name.startswith("base") or not ref else f" ({100 * (ms / statistics.mean(ref) - 1):+.0f}%)"
-            cells.append(f"{f'{ms:.0f}{change}':>16}")
+            ms, ref = median_ms(r, n), statistics.mean(median_ms(results[k], n) for k in refs)
+            cells.append(f"{f'{ms:.0f}' + ('' if name in refs else f' ({100 * (ms / ref - 1):+.0f}%)'):>16}")
         out.append(f"{name:16}" + "".join(cells))
-    if len(bases) == 2:
-        out.append(f"{'base drift':16}" + "".join(
-            f"{f'{100 * (median_ms(bases[1], n) / median_ms(bases[0], n) - 1):+.0f}%':>16}" for n in lengths))
+    if len(refs) == 2:
+        out.append(f"{'drift':16}" + "".join(
+            f"{f'{100 * (median_ms(results[refs[1]], n) / median_ms(results[first], n) - 1):+.0f}%':>16}" for n in lengths))
     out.append(f"\n{'Japanese replies':16}{'tok/s':>10}{'drafts kept':>14}{'drafts/window':>16}")
     for name, r in results.items():
         q = r["reply"]
         out.append(f"{name:16}{cell(q['tok_s'], '.1f'):>10}{percent(q['kept']):>14}{cell(q['drafts'], '.2f'):>16}")
+    if parts := parts_table(results, lengths):
+        out.append("\n" + parts)
     return "\n".join(out)
 
 
@@ -284,8 +320,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
         argv, extra = argv[:cut], argv[cut + 1:]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", type=Path)
-    ap.add_argument("--workers", action="store_true", help="also time --pool-workers 11 and 15")
-    ap.add_argument("--only", metavar="LIST", help=f"some of {','.join(SETTINGS)}")
+    ap.add_argument("--only", metavar="LIST", help=f"some of {','.join(SETTINGS)}; changes are from the first")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--lengths", default=",".join(map(str, LENGTHS)), metavar="N,N")
     ap.add_argument("--reply-tokens", type=int, default=400)
@@ -301,7 +336,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
         ap.error(f"--lengths {a.lengths}: numbers with commas between them")
     if min(a.lengths) < 40 or a.rounds < 1:
         ap.error("--lengths from 40 tokens up, --rounds from 1")
-    a.names = a.only.split(",") if a.only else [n for n in SETTINGS if a.workers or n not in WORKERS]
+    a.names = a.only.split(",") if a.only else list(DEFAULT)
     if unknown := [n for n in a.names if n not in SETTINGS]:
         ap.error(f"--only {','.join(unknown)}: the settings are {', '.join(SETTINGS)}")
     for p, what in ((a.model, "the model"), (a.basalt, "the engine")):
@@ -347,7 +382,10 @@ def main(argv=None) -> int:
             finally:
                 if server:
                     server.stop()
-                    server.keep_engine_log(out / f"engine-{name}.log")
+                    kept = out / f"engine-{name}.log"
+                    server.keep_engine_log(kept)
+                    if name in results and kept.is_file():
+                        results[name]["parts"] = read_parts(kept.read_text(encoding="utf-8", errors="replace"), a.lengths)
                 wait_card_free(USED_MIB, 60)
             (out / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
     except KeyboardInterrupt:

@@ -9,7 +9,9 @@ using namespace detail;
 
 bool Prefill::Run::Chunk::Experts::finish() {
     if (cpu_fut.valid()) {   // CPU share: its rows into Dm's tail
+        const auto t_wait = Clock::now();
         const bool ready = cpu_fut.get();
+        owner.stats_.ms_cpu_wait += ms_since(t_wait);
         if (!ready || cudaMemcpyAsync(m.Dm + (size_t) (T * K - rows_cpu) * N, m.cpu_rows,
                                       (size_t) rows_cpu * N * sizeof(float), cudaMemcpyHostToDevice, m.cs) != cudaSuccess) {
             if (peer_now) {
@@ -21,6 +23,7 @@ bool Prefill::Run::Chunk::Experts::finish() {
             return false;
         }
         owner.stats_.experts_cpu += n_cpu;
+        owner.stats_.rows_cpu += rows_cpu;
         owner.stats_.cpu_share = m.cpu_share_now;
     }
     if (peer_now && !ppc->share->join(m.cs, err)) return false;   // multi-GPU: the peer's rows are in Dm

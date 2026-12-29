@@ -82,23 +82,35 @@ The summary lists each step as ok or failed and the `basalt serve` line with the
 
 ## Prompts
 
-`tools/turing_prompt.py MODEL.basalt` times how long the card reads Japanese prompts of about 40 to 3000 tokens, with one
+`tools/turing_prompt.py MODEL.basalt` times how long the card reads Japanese prompts of about 100 to 3000 tokens, with one
 server start a setting. Stop the running server first: it refuses to start while the card is in use.
 
 An expert the card does not hold is either copied over the link or computed by the CPU. On a 2.9 GB/s eGPU one copy
-takes about 0.6 ms, and the default split was chosen for a faster link, so a prompt of about 100 tokens took 1.25 s.
+takes about 0.6 ms, and the defaults were chosen for a faster link. On a 2080 Ti in such an enclosure with a Ryzen 7
+8745HS, `--prefill-cpu-share 1 --short-read 256` took a 100-token prompt from 883 to 369 ms and a 250-token one from 1099
+to 838 ms. From 500 tokens it changed nothing: most of the experts the card lacks then have more than 8 rows, and the
+share gives the CPU only those with 8 or fewer.
+
+`--exp prefill_cpu_rows=N` drops that limit. The CPU takes the experts with the fewest rows until it and the link would end
+together, where one copy counts as N rows on the CPU. N is a constant, not a clock, so the same prompt is split the same way
+each time. 0, the default, is the fixed share. It has not been measured on a card yet.
 
 | Setting | Flags beside the everyday start |
 | --- | --- |
-| `base`, `base-again` | none; the second run, last, shows how far the numbers move by themselves |
-| `share1` | `--prefill-cpu-share 1`: the CPU computes every prompt expert with 8 rows or fewer (default 0.6 of them) |
-| `share1-short` | the same with `--short-read 256`: prompts of up to 256 tokens (default 64) are read through decode windows |
-| `workers11`, `workers15` | `--pool-workers 11` and `15`, only with `--workers` |
+| `everyday`, `everyday-again` | `--prefill-cpu-share 1 --short-read 256`; the second run, last, shows how far the numbers move by themselves |
+| `cpu24`, `cpu48`, `cpu96` | these and `--exp prefill_cpu_rows=24`, `48`, `96` |
+| `original`, `share1` | neither flag, or only `--prefill-cpu-share 1`; with `--only` |
+| `workers11`, `workers15` | `--pool-workers 11` and `15`; with `--only` |
 
 Each start also answers six Japanese questions, for the reply rate and the share of drafts kept. The summary gives the
-median read of each length and its change from `base`. A change within the `base drift` row says nothing. `--rounds N`,
+median read of each length and its change from `everyday`. A change within the `drift` row says nothing. `--rounds N`,
 `--lengths N,N`, `--only LIST` and flags after `--` change the run; `results.json` and the logs stay in
 `turing-prompt-DATE`. The CPU rounds an expert differently from the GPU, so a reply's text can differ between settings.
+
+The last table comes from the engine log's `prompt read parts` line of each batched read. `lend` is making room among the
+expert slots; `routing`, `cpu wait` and `end` are where the host waited (the GPU's own work shows there); `draft` is the
+draft layer's K/V, `n-gram` its table's rows and `outside` the rest of the engine's prompt time. `copied`, `ahead`, `used`
+and `on cpu` count experts over all layers.
 
 ## Quality
 

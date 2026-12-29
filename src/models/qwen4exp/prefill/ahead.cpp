@@ -6,6 +6,7 @@
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include <algorithm>
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -30,16 +31,24 @@ void Prefill::Run::Chunk::copy_ahead(int64_t L) {
         m.ahead_ev = nullptr;
         return;
     }
+    const CpuSplitCost cost = cpu_split_cost();
+    const bool balanced = cost.copy > 0 && owner.cpu_pool_ != nullptr;
     std::vector<std::pair<int32_t, int32_t>> want;   // (-rows, expert)
     for (int32_t e = 0; e < (int32_t) m.g->n_expert; ++e) {
         const int32_t c = m.guess_rows[(size_t) e];
-        if (c <= basalt::kernels::cpu::MAXT || m.host_res[(size_t) L * m.g->n_expert + e] >= 0) continue;
+        if (c <= (balanced ? 0 : basalt::kernels::cpu::MAXT) || m.host_res[(size_t) L * m.g->n_expert + e] >= 0) continue;
         if (ppc && ppc->peer && ppc->peer->has(L, e)) continue;
         if (m.ring_peer && m.ring_peer->exclusive() && m.ring_peer->has(L, e)) continue;
         if (!m.src->pinned(L, e)) continue;
         want.emplace_back(-c, e);
     }
     std::sort(want.begin(), want.end());
+    if (balanced) {   // the balance on the guessed rows leaves its last ones, those with the most, to the link
+        std::vector<std::pair<int32_t, int32_t>> cand;
+        for (size_t i = want.size(); i-- > 0;) cand.emplace_back(-want[i].first, want[i].second);
+        const size_t cpu = std::min(cpu_take(cand, T, 0, cost), (size_t) std::llround(m.cpu_share_now * (double) cand.size()));
+        want.resize(want.size() - cpu);
+    }
     const int b = (int) (L & 1);
     std::vector<int32_t>& slot_of = m.ahead_slot[b];
     std::fill(slot_of.begin(), slot_of.end(), -1);
@@ -59,6 +68,7 @@ void Prefill::Run::Chunk::copy_ahead(int64_t L) {
         slot_of[(size_t) e] = sl;
         ++owner.stats_.experts_streamed;
         ++owner.stats_.experts_dma;
+        ++owner.stats_.experts_ahead;
     }
 }
 

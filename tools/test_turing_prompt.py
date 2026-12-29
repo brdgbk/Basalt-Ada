@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import turing_prompt as P  # noqa: E402
 
-# a token a character; a prompt costs 2 ms a token, half of it with --prefill-cpu-share 1. `BROKEN` in the
+# a token a character; a prompt costs 2 ms a token, half of it with --exp. `BROKEN` in the
 # environment names a flag it exits on.
 STAND_IN = textwrap.dedent('''\
     #!{python}
@@ -26,7 +26,7 @@ STAND_IN = textwrap.dedent('''\
     if os.environ.get("BROKEN") in args:
         sys.exit("unknown flag")
     print("[server] engine log: " + os.environ["ENGINE_LOG"], flush=True)
-    per = 1.0 if "--prefill-cpu-share" in args else 2.0
+    per = 1.0 if "--exp" in args else 2.0
     asked = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -56,6 +56,12 @@ STAND_IN = textwrap.dedent('''\
     ''')
 
 
+PARTS = ("I basalt serve: prompt read parts: {} tokens, 1 chunks; lend {} ms, run 500.0 ms (routing waits 300.0, CPU waits 100.0, "
+         "end waits 40.0, draft layer 30.0, n-gram 20.0, other 10.0); experts: 5000 resident, 900 copied (200 ahead, 150 of "
+         "them used), 700 on the CPU with 4000 rows\n")
+ENGINE_LOG = "an engine line\n" + PARTS.format(296, 60.0) + PARTS.format(298, 80.0) + PARTS.format(120, 9.0)
+
+
 @unittest.skipIf(os.name == "nt", "a POSIX script stands in for the engine")
 class RunTest(unittest.TestCase):
     def run_it(self, *args, used=0, **env):
@@ -64,7 +70,7 @@ class RunTest(unittest.TestCase):
         exe.write_text(STAND_IN.format(python=sys.executable))
         exe.chmod(0o755)
         model.write_text("")
-        log.write_text("an engine line\n")
+        log.write_text(ENGINE_LOG)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
@@ -81,27 +87,30 @@ class RunTest(unittest.TestCase):
     def test_every_setting_in_order(self):
         code, out, _ = self.run_it("--", "--threads-note", "x")
         self.assertEqual(code, 0, out)
-        self.assertEqual(len(self.starts), 4)
-        self.assertEqual([("--prefill-cpu-share" in s, "--short-read" in s) for s in self.starts],
-                         [(False, False), (True, False), (True, True), (False, False)])
+        self.assertEqual([s[s.index("--exp") + 1] if "--exp" in s else None for s in self.starts],
+                         [None, "prefill_cpu_rows=24", "prefill_cpu_rows=48", "prefill_cpu_rows=96", None])
         for s in self.starts:
             self.assertEqual(s[0], "serve")
             self.assertIn("--threads-note", s)
+            self.assertEqual(s[s.index("--short-read") + 1], "256")
             self.assertEqual(s[s.index("--host") + 1], "127.0.0.1")
         r = json.loads((self.dir / "out" / "results.json").read_text())
         # the prompts fill their length exactly, and every setting reads the same ones
-        self.assertEqual([t["prompt_n"] for t in r["base"]["reads"]["300"]], [300, 300])
-        self.assertRegex(out, r"share1 +40 \(-50%\) +300 \(-50%\)")
-        self.assertRegex(out, r"base drift +\+0% +\+0%")
-        self.assertRegex(out, r"base-again +100\.0 +50\.0% +2\.00")
-        self.assertEqual((self.dir / "out" / "engine-share1.log").read_text(), "an engine line\n")
+        self.assertEqual([t["prompt_n"] for t in r["everyday"]["reads"]["300"]], [300, 300])
+        self.assertRegex(out, r"cpu48 +40 \(-50%\) +300 \(-50%\)")
+        self.assertRegex(out, r"drift +\+0% +\+0%")
+        self.assertRegex(out, r"everyday-again +100\.0 +50\.0% +2\.00")
+        self.assertEqual((self.dir / "out" / "engine-cpu48.log").read_text(), ENGINE_LOG)
+        # the engine's lines of about 300 tokens, not the one of 120; 20 or 30 of the 600 ms are outside its lending and run
+        self.assertRegex(out, r"everyday 300 +70 +300 +100 +40 +30 +20 +10 +30 +900 +200 +150 +700 +4000\n")
+        self.assertNotIn("everyday 40 ", out)
 
     def test_a_setting_that_does_not_start_leaves_the_others(self):
-        code, out, _ = self.run_it("--only", "base,workers11,share1", BROKEN="--pool-workers")
+        code, out, _ = self.run_it("--only", "original,workers11,share1", BROKEN="--pool-workers")
         self.assertEqual(code, 1)
         self.assertIn("exit code 1", out)
         self.assertIn("failed: workers11", out)
-        self.assertEqual(sorted(json.loads((self.dir / "out" / "results.json").read_text())), ["base", "share1"])
+        self.assertEqual(sorted(json.loads((self.dir / "out" / "results.json").read_text())), ["original", "share1"])
 
     def test_a_card_in_use_is_refused(self):
         code, _, err = self.run_it(used=9000)

@@ -130,6 +130,8 @@ struct Prefill::Run::Chunk::Experts::Group {
     bool execute();
     bool group();
     void cpu_select();
+    void cpu_balance(const CpuSplitCost& cost);
+    void cpu_give(const std::vector<std::pair<int32_t, int32_t>>& cand, size_t take);
     bool cpu_start();
     bool prepare_products();
     bool peer_experts();

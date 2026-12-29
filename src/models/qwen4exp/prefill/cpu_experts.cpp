@@ -1,6 +1,7 @@
 #include "experts.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
@@ -19,7 +20,55 @@
 namespace basalt::prefill {
 using namespace detail;
 
+// --exp prefill_cpu_rows=N: a copy over this link costs the time of N rows on the CPU pool, and each layer is split so
+// that the two end together, whatever an expert's rows. 0 (the default): the share of the experts with few rows, below.
+CpuSplitCost Prefill::Run::Chunk::cpu_split_cost() const {
+    static const double copy = std::max(0.0, core::exp_flag("prefill_cpu_rows", 0));
+    CpuSplitCost c;
+    c.copy = copy;
+    c.row = copy * (double) ((size_t) N * sizeof(float)) / (double) MAXBLOB();
+    return c;
+}
+
+// The balanced split. An expert this read lent its slot for has a RAM copy too, so it is a candidate like any other the card
+// does not hold now (`host_res`, the residency of this read, not the cache's table); one copied ahead stays on the
+// card. With the K/V's room or the loan the split and the reply's text can differ, as they do with the adaptive tier.
+void Prefill::Run::Chunk::Experts::Group::cpu_balance(const CpuSplitCost& cost) {
+    std::vector<std::pair<int32_t, int32_t>> cand;   // (rows, expert)
+    double on_link = 0;
+    for (int32_t e = 0; e < m.g->n_expert; ++e) {
+        const int32_t c = m.cnt[(size_t) e];
+        if (c == 0 || (m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0) ||
+            (!on_peer.empty() && on_peer[(size_t) e]) || (m.ring_peer && m.ring_peer->exclusive() && m.ring_peer->has(l, e)))
+            continue;
+        ++n_stream;
+        int fd = -1;
+        uint64_t fo = 0;
+        if (ahead_n > 0 && m.ahead_layer[l & 1] == l && m.ahead_slot[l & 1][(size_t) e] >= 0) on_link += CpuSplitCost::kAhead;
+        else if (m.src->pinned(l, e) || !m.src->file_extent(l, e, fd, fo)) cand.emplace_back(c, e);
+        else on_link += 1;
+    }
+    std::sort(cand.begin(), cand.end());
+    cpu_give(cand, std::min(cpu_take(cand, T, on_link, cost), (size_t) std::llround(m.cpu_share_now * (double) n_stream)));
+}
+
+// the first `take` of `cand` (rows, expert) to the CPU
+void Prefill::Run::Chunk::Experts::Group::cpu_give(const std::vector<std::pair<int32_t, int32_t>>& cand, size_t take) {
+    if (take == 0) return;
+    on_cpu.assign((size_t) m.g->n_expert, 0);
+    for (size_t i = 0; i < take; ++i) {
+        on_cpu[(size_t) cand[i].second] = 1;
+        rows_cpu += cand[i].first;
+    }
+    n_cpu = (int64_t) take;
+    rows_local -= rows_cpu;
+}
+
 void Prefill::Run::Chunk::Experts::Group::cpu_select() {
+    if (const CpuSplitCost cost = chunk.cpu_split_cost(); cpu_maybe && cost.copy > 0) {
+        cpu_balance(cost);
+        return;
+    }
     if (cpu_maybe) {
         // Experts outside the VRAM cache with a host copy and few rows go to the CPU, fewest rows first, up to the
         // share at which the CPU and the GPU's streaming end together.  "Outside" is the cache's own table, not
@@ -38,16 +87,7 @@ void Prefill::Run::Chunk::Experts::Group::cpu_select() {
                 cand.emplace_back(c, e);
         }
         std::sort(cand.begin(), cand.end());
-        const size_t take = std::min(cand.size(), (size_t) std::llround(m.cpu_share_now * (double) n_stream));
-        if (take > 0) {
-            on_cpu.assign((size_t) m.g->n_expert, 0);
-            for (size_t i = 0; i < take; ++i) {
-                on_cpu[(size_t) cand[i].second] = 1;
-                rows_cpu += cand[i].first;
-            }
-            n_cpu = (int64_t) take;
-            rows_local -= rows_cpu;
-        }
+        cpu_give(cand, std::min(cand.size(), (size_t) std::llround(m.cpu_share_now * (double) n_stream)));
     }
 }
 
@@ -103,30 +143,43 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
                 per_fmts->push_back(ef);
                 j.fmt = &per_fmts->back();
             }
-            j.nt = m.cnt[(size_t) e];
-            for (int r = 0; r < j.nt; ++r) {
-                const int64_t pr = (int64_t) m.off[(size_t) e] + r;
-                const size_t slot = (size_t) m.cpu_inputs.slot[(size_t) src_h[(size_t) pr]];
-                if (q2) j.act[r] = &m.cpu_actq[slot];
-                else j.nact[r] = m.cpu_nact.data() + slot * act_stride;
-                j.out[r] = m.cpu_rows + (size_t) (pr - r0c) * N;
+            // a job holds MAXT rows; an expert with more is several jobs over the same weights, each row the same bits
+            for (int32_t at = 0; at < m.cnt[(size_t) e]; at += kc::MAXT) {
+                j.nt = std::min<int32_t>(kc::MAXT, m.cnt[(size_t) e] - at);
+                for (int r = 0; r < j.nt; ++r) {
+                    const int64_t pr = (int64_t) m.off[(size_t) e] + at + r;
+                    const size_t slot = (size_t) m.cpu_inputs.slot[(size_t) src_h[(size_t) pr]];
+                    if (q2) j.act[r] = &m.cpu_actq[slot];
+                    else j.nact[r] = m.cpu_nact.data() + slot * act_stride;
+                    j.out[r] = m.cpu_rows + (size_t) (pr - r0c) * N;
+                }
+                m.cpu_jobs.push_back(j);
             }
-            m.cpu_jobs.push_back(j);
         }
         if (copy_cpu_inputs(m.cpu_rows, m.mixed, (size_t) N, m.cpu_inputs.tokens, m.cpu_s) != cudaSuccess) {
             cudaStreamSynchronize(m.cpu_s);
             err = "prefill: cannot submit CPU expert inputs";
             return false;
         }
-        cpu_fut = std::async(std::launch::async, [&m = m, &cf, q2, inputs, &owner = owner, act_stride, per_fmts]() -> bool {
+        const bool balanced = chunk.cpu_split_cost().copy > 0;
+        cpu_fut = std::async(std::launch::async, [&m = m, &cf, q2, inputs, &owner = owner, act_stride, per_fmts, balanced]() -> bool {
             const core::OnDevice od(m.device);
             if (cudaStreamSynchronize(m.cpu_s) != cudaSuccess) return false;
             // Each input may feed several jobs. Finish all quantization before any job writes back to cpu_rows.
-            for (size_t i = 0; i < inputs; ++i) {
-                const float* x = m.cpu_rows + i * N;
-                if (q2) kc::act_quant_any(x, (int) N, m.cpu_actq[i]);
-                else kc::native_quant_act(cf, x, m.cpu_nact.data() + i * act_stride);
-            }
+            const auto quantize = [&](size_t from, size_t to) {
+                for (size_t i = from; i < to; ++i) {
+                    const float* x = m.cpu_rows + i * N;
+                    if (q2) kc::act_quant_any(x, (int) N, m.cpu_actq[i]);
+                    else kc::native_quant_act(cf, x, m.cpu_nact.data() + i * act_stride);
+                }
+            };
+            // the balanced split sends rows of nearly every token here: a few threads, each token the same bits
+            const size_t parts = balanced ? std::clamp<size_t>(inputs / 256, 1, 4) : 1;
+            std::vector<std::future<void>> others;
+            for (size_t i = 1; i < parts; ++i)
+                others.push_back(std::async(std::launch::async, quantize, inputs * i / parts, inputs * (i + 1) / parts));
+            quantize(0, inputs / parts);
+            for (auto& f : others) f.get();
             owner.cpu_pool_->run_split_multi_native(cf, m.cpu_jobs.data(), (int) m.cpu_jobs.size());
             return true;
         });

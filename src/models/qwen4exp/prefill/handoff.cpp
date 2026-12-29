@@ -52,12 +52,16 @@ int Prefill::Run::Chunk::finish() {
         return 0;   // the last stage reports the chunk (on_chunk)
     }
     if (owner.on_chunk || owner.on_stage_chunk) {
+        const auto t_wait = Clock::now();
         if (cudaStreamSynchronize(m.cs) != cudaSuccess) {
             err = std::string("prefill: ") + cudaGetErrorString(cudaGetLastError());
             return -1;
         }
+        owner.stats_.ms_end_wait += ms_since(t_wait);
         if (owner.on_stage_chunk && !owner.on_stage_chunk(p0 + T, err)) return -1;
+        const auto t_chunk = Clock::now();
         if (owner.on_chunk && !owner.on_chunk(m.R, T, p0, err)) return -1;
+        owner.stats_.ms_on_chunk += ms_since(t_chunk);
     }
     return 0;
 }

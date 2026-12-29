@@ -83,10 +83,12 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
     // work), not the host: the watchdog's report says so (only its text changes)
     core::progress_at("reading the prompt (batched): waiting for the GPU (attention, router) at layer",
                       l, p0);
+    const auto t_wait = Clock::now();
     if (cudaStreamSynchronize(m.cs) != cudaSuccess) {
         err = "prefill: waiting for expert routing failed";
         return false;
     }
+    owner.stats_.ms_route_wait += ms_since(t_wait);
     core::progress_at("reading the prompt (batched): layer", l, p0);
     if (guess_for == l + 1) {   // the guessed rows per expert of the next layer
         m.guess_rows.assign((size_t) m.g->n_expert, 0);

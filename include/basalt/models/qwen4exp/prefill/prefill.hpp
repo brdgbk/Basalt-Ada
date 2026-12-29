@@ -40,6 +40,14 @@ struct PrefillStats {
     int64_t experts_cpu = 0;        ///< experts computed on the CPU pool instead of streamed
     double cpu_share = 0;           ///< the share of the streamed experts the CPU took last
     double ms_ple = 0;
+    int64_t rows_cpu = 0;           ///< the CPU's rows (a token of an expert)
+    int64_t experts_ahead = 0;      ///< experts_dma's copies issued ahead of the routing
+    int64_t experts_ahead_used = 0; ///< ...that the routing then picked
+    // the host's waits in ms_total: the GPU's work is asynchronous, so its time shows where the host waits for it
+    double ms_route_wait = 0;       ///< each layer's routing: the GPU up to it, the previous layer's experts and copies included
+    double ms_cpu_wait = 0;         ///< each layer's CPU experts, once the GPU's are issued
+    double ms_end_wait = 0;         ///< the last layer's work and the copy stream, at a chunk's and the run's end
+    double ms_on_chunk = 0;         ///< on_chunk: the draft layer's K/V
 };
 
 }  // namespace basalt::prefill

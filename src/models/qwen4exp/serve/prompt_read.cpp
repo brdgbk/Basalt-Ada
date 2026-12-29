@@ -6,6 +6,7 @@
 #include "prompt_read.hpp"
 #include "slot_read.hpp"
 
+#include <chrono>
 #include <system_error>
 
 namespace basalt::models::qwen4exp::serve {
@@ -522,6 +523,20 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
 }
 
 
+// Where one batched read's time went and where its experts ran (tools/turing_prompt.py reads this line).
+static void log_read_parts(int64_t tokens, double lend_ms, const basalt::prefill::PrefillStats& a, const basalt::prefill::PrefillStats& b) {
+    const double run = b.ms_total - a.ms_total, route = b.ms_route_wait - a.ms_route_wait, cpu = b.ms_cpu_wait - a.ms_cpu_wait,
+                 end = b.ms_end_wait - a.ms_end_wait, draft = b.ms_on_chunk - a.ms_on_chunk, ngram = b.ms_ple - a.ms_ple;
+    basalt::log::info("basalt serve", "prompt read parts: %lld tokens, %lld chunks; lend %.1f ms, run %.1f ms (routing waits %.1f, "
+                      "CPU waits %.1f, end waits %.1f, draft layer %.1f, n-gram %.1f, other %.1f); experts: %lld resident, %lld copied "
+                      "(%lld ahead, %lld of them used), %lld on the CPU with %lld rows",
+                      (long long) tokens, (long long) (b.chunks - a.chunks), lend_ms, run, route, cpu, end, draft,
+                      ngram, run - route - cpu - end - draft - ngram, (long long) (b.experts_resident - a.experts_resident),
+                      (long long) (b.experts_streamed - a.experts_streamed), (long long) (b.experts_ahead - a.experts_ahead),
+                      (long long) (b.experts_ahead_used - a.experts_ahead_used), (long long) (b.experts_cpu - a.experts_cpu),
+                      (long long) (b.rows_cpu - a.rows_cpu));
+}
+
 bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& progress, std::string& e) {
     progress_ = progress;
     basalt::prefill::Prefill& head = rt_.multi_gpu ? rt_.stages.back()->sp : rt_.sp;
@@ -613,7 +628,10 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
     };
     head.on_chunk = on_chunk;
     const SplitPlan split = split_plan(a0, b0, rt_.read_no_split_ ? "the read has pictures or the slot's own position table" : nullptr);
+    const auto t_lend = std::chrono::steady_clock::now();
+    const basalt::prefill::PrefillStats before = rt_.sp.stats();
     bool ok = lend(b0 - a0, e, split.chunk, split.head);
+    const double lend_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_lend).count();
     bool ran = true;
     if (ok) {
         if (split.chunk > 0) ok = read_split(a0, b0, split, ran, e);
@@ -625,6 +643,7 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
         }
     }
     head.on_chunk = nullptr;
+    if (ok && split.chunk <= 0 && !rt_.multi_gpu) log_read_parts(b0 - a0, lend_ms, before, rt_.sp.stats());
     return ok;
 }
 
