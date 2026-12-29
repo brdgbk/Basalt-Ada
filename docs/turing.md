@@ -108,13 +108,16 @@ Replies kept their rate (105 to 106 tok/s). Copies are nearly all of such a read
 0.65 ms for each expert copied, at all four lengths within 11 ms. The best N lies where the CPU becomes the later of the two,
 and depends on both the link and the CPU: 144 here.
 
-With it `--short-read 256` no longer pays. Decode windows read 250 tokens in 838 ms, longer than the 483 ms that 500 tokens now
-take in one batch, so leave the limit at its default of 64. Below 150 tokens the two have not been compared
-(`--only cpu144,cpu144-read64 --lengths 80,100,150,250`).
+With it `--short-read 256` no longer pays: leave the limit at its default of 64. N = 144, medians of 3 reads in ms:
+
+| Prompt tokens | 80 | 100 | 150 | 250 |
+| --- | --- | --- | --- | --- |
+| `--short-read 256` (decode windows) | 340 | 367 | 527 | 834 |
+| default 64 (one batch) | 232 | 245 | 298 | 341 |
 
 Quality with N = 192 (the setting that gives the CPU most) on the long set below: KLD 0.0502 +/- 0.0027 against 0.0497 +/- 0.0028
 without, same top-1 94.56% against 94.34%, so no measurable change. The CPU computed 1.2% of those prompts' rows; in prompts of
-500 to 3000 tokens N = 144 gives it 6 to 12%, which no score covers yet. It is the arithmetic that replies already use for the
+80 to 3000 tokens N = 144 gives it 6 to 23%, which no score covers yet. It is the arithmetic that replies already use for the
 experts the card lacks.
 
 | Setting | Flags beside the everyday start |
