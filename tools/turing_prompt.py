@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
-"""Times how long Qwen4 on a Turing card reads Japanese prompts, one server start a setting (docs/turing.md, "Prompts").
+"""Times how fast Qwen4 on a Turing card reads prompts and replies, one server start a setting (docs/turing.md, "Prompts").
 
-  python3 tools/turing_prompt.py MODEL.basalt [--only LIST] [-- SERVER_ARGS...]
+  python3 tools/turing_prompt.py MODEL.basalt [--only LIST] [--before ENGINE] [-- SERVER_ARGS...]
   python3 tools/turing_prompt.py --again DIR      the tables of a finished run once more, from its results.json and logs
 
-  everyday        --kv int8 --drafter mtp --max-context 65536 --ple-io direct --prefill-cpu-share 1 --short-read 256
-  cpuN            everyday with --exp prefill_cpu_rows=N, N = 24, 48 and 96 by default: the prompt's experts are split
-                  between the CPU and the link so that both end together, one copy over the link counted as N rows on the CPU
-  cpuN-readM      cpuN with --short-read M in place of 256
-  everyday-again  everyday once more, last: how far it moved from the first run is the noise and drift of the numbers
-                  (any setting takes -again)
-  original, share1, workers11, workers15  only with --only: everyday without its last two flags, with only the first of
-                  them, and with --pool-workers 11 and 15
+  everyday        --kv int8 --drafter mtp --max-context 65536 --ple-io direct --prefill-cpu-share 1
+                  --exp prefill_cpu_rows=144
+  before          everyday with the engine of --before: a build of an earlier commit
+  cpuN[-readM]    everyday with --exp prefill_cpu_rows=N (and --short-read M): the prompt's experts are split between the CPU
+                  and the link so that both end together, one copy over the link counted as N rows on the CPU
+  original, share1    everyday without its last two flags, and without the last one
+  SETTING+ADDED   the setting with one or more of these: ahead (--exp read_ahead=1), q8 (--exp hc_q8=1),
+                  workersN (--pool-workers N)
+  SETTING-again   the setting once more, last: how far the first one moved is the noise and drift of the numbers
 
-Each start answers six Japanese questions (thinking off, temperature 0.7, top_p 0.8: the reply rate and the share of drafts
-kept), then reads prompts of about 40 to 3000 tokens, --rounds times each. The prompts are the same for every setting and
-each begins its own way, so none is read from the conversation cache. The times are the engine's own (`timings`).
+By default: everyday, its additions, everyday-again; with --before, before first and last.
+
+Each start answers six Japanese and three English questions (thinking off, temperature 0.7, top_p 0.8: the reply rate, the
+share of drafts kept and the ms a decode window), --reply-rounds times each, then reads prompts of about 100 to 3000 tokens,
+--rounds times each. The prompts are the same for every setting and each begins its own way, so none is read from the
+conversation cache. The times are the engine's own (`timings`).
 
 It starts its own servers on 127.0.0.1 (--port) and stops them; it refuses to start while the card is in use. The table,
 results.json and every server and engine log go to OUT (default turing-prompt-DATE)."""
@@ -37,21 +41,23 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from japanese_check import QUESTIONS  # noqa: E402
+from japanese_check import QUESTIONS
 
 BASE = ["--kv", "int8", "--drafter", "mtp", "--max-context", "65536", "--ple-io", "direct"]
-EVERYDAY = ["--prefill-cpu-share", "1", "--short-read", "256"]
-SETTINGS = {
-    "everyday": EVERYDAY,
-    "original": [],
-    "share1": EVERYDAY[:2],
-    "workers11": [*EVERYDAY, "--pool-workers", "11"],
-    "workers15": [*EVERYDAY, "--pool-workers", "15"],
-}
-DEFAULT = ("everyday", "cpu24", "cpu48", "cpu96", "everyday-again")
+SHARE = ["--prefill-cpu-share", "1"]
+ROWS = "prefill_cpu_rows"
+SETTINGS = {"everyday": [*SHARE, "--exp", f"{ROWS}=144"], "original": [], "share1": SHARE}
+SETTINGS["before"] = SETTINGS["everyday"]
+ADDED = {"ahead": ["--exp", "read_ahead=1"], "q8": ["--exp", "hc_q8=1"]}
+DEFAULT = ("everyday", "everyday+ahead", "everyday+q8", "everyday+ahead+q8", "everyday+ahead+q8+workers11")
 LENGTHS = (100, 500, 1000, 2000, 3000)
 SAMPLING = {"temperature": 0.7, "top_p": 0.8, "enable_thinking": False}
 ASKED = (1, 2, 5, 6, 10, 13)            # of QUESTIONS, for the reply rate
+ENGLISH = (
+    "Explain to a friend how a refrigerator keeps food cold, and why the back of it feels warm.",
+    "Write a Python function that merges overlapping intervals, with a short docstring and three tests.",
+    "Write the opening of a short story about a lighthouse keeper who receives a letter addressed to someone else.",
+)
 USED_MIB = 1000                         # more than this in use on the card before a start: something else runs on it
 ENDING = "\n\n以上を一文でまとめてください。"
 SENTENCES = """\
@@ -120,10 +126,23 @@ SENTENCES = """\
 
 def setting(name: str) -> list[str] | None:
     """The flags of a setting beside BASE, or None for a name that is none."""
-    name = name.removesuffix("-again")
-    if m := re.fullmatch(r"cpu(\d+)(?:-read(\d+))?", name):
-        return [*EVERYDAY[:-1], m[2] or EVERYDAY[-1], "--exp", f"prefill_cpu_rows={m[1]}"]
-    return SETTINGS.get(name)
+    base, *added = name.removesuffix("-again").split("+")
+    if m := re.fullmatch(r"cpu(\d+)(?:-read(\d+))?", base):
+        flags = [*SHARE, *(["--short-read", m[2]] if m[2] else []), "--exp", f"{ROWS}={m[1]}"]
+    elif (flags := SETTINGS.get(base)) is None:
+        return None
+    for x in added:
+        if m := re.fullmatch(r"workers(\d+)", x):
+            flags = [*flags, "--pool-workers", m[1]]
+        elif x in ADDED:
+            flags = [*flags, *ADDED[x]]
+        else:
+            return None
+    return flags
+
+
+def engine(name: str, a) -> Path:
+    return a.before if name.removesuffix("-again").split("+")[0] == "before" else a.basalt
 
 
 def http(url: str, body: dict | None = None, timeout: float = 600) -> dict:
@@ -263,7 +282,7 @@ def reply_rate(rows: list[dict]) -> dict:
     offered, kept = sum(t.get("draft_n") or 0 for t in rows), sum(t.get("draft_n_accepted") or 0 for t in rows)
     windows = sum(t.get("decode_windows") or 0 for t in rows)
     return {"tokens": n, "tok_s": 1000 * n / ms if ms else None, "kept": kept / offered if offered else None,
-            "drafts": offered / windows if windows else None}
+            "drafts": offered / windows if windows else None, "window_ms": ms / windows if windows else None}
 
 
 def measure(server: Server, prompts: dict, a) -> dict:
@@ -271,11 +290,15 @@ def measure(server: Server, prompts: dict, a) -> dict:
     for key in ((n, r) for n in a.lengths for r in range(a.rounds)):
         if key not in prompts:
             prompts[key] = prompt_text(*key, server.count)
-    replies = []
-    for i, q in enumerate(ASKED):
-        replies.append(server.chat(QUESTIONS[q], a.reply_tokens, 1000 + i))
-    rate = reply_rate(replies)
-    print(f"  replies: {cell(rate['tok_s'], '.1f')} tok/s, {percent(rate['kept'])} of the drafts kept", flush=True)
+    server.chat(QUESTIONS[0], 64, 1)    # the first reply after a start loads kernels
+    replies = {"Japanese": [], "English": []}
+    for round_ in range(a.reply_rounds):
+        for lang, asked in (("Japanese", [QUESTIONS[q] for q in ASKED]), ("English", ENGLISH)):
+            replies[lang] += [server.chat(q, a.reply_tokens, 1000 + 100 * round_ + i) for i, q in enumerate(asked)]
+    rates = {lang: reply_rate(rows) for lang, rows in replies.items()}
+    for lang, rate in rates.items():
+        print(f"  {lang} replies: {cell(rate['tok_s'], '.1f')} tok/s, {percent(rate['kept'])} of the drafts kept, "
+              f"{cell(rate['window_ms'], '.2f')} ms a window", flush=True)
     reads: dict[int, list] = {n: [] for n in a.lengths}
     for round_ in range(a.rounds):
         for n in a.lengths:
@@ -285,7 +308,7 @@ def measure(server: Server, prompts: dict, a) -> dict:
                 print(f"  note: {t['cache_n']} of {t['cache_n'] + t['prompt_n']} tokens came from the cache", flush=True)
         print(f"  round {round_ + 1}: " + ", ".join(f"{reads[n][-1]['prompt_n']} tokens {reads[n][-1]['prompt_ms']:.0f} ms"
                                                      for n in a.lengths), flush=True)
-    return {"reply": rate, "replies": replies, "reads": reads}
+    return {"rates": rates, "replies": replies, "reads": reads}
 
 
 def cell(v, spec: str) -> str:
@@ -300,24 +323,42 @@ def median_ms(result: dict, n: int) -> float:
     return statistics.median(t["prompt_ms"] for t in result["reads"][n])
 
 
-def table(results: dict, lengths) -> str:
-    """The medians a setting, each with its change from the reference: the first setting, or the mean of its two runs."""
+def references(results: dict) -> list[str]:
+    """What the changes are from: the first setting, or the mean of its two runs."""
     first = next(iter(results))
-    refs = [k for k in (first, f"{first}-again") if k in results]
-    out = [f"{'prompt read, ms':16}" + "".join(f"{f'{n} tokens':>16}" for n in lengths)]
+    return [k for k in (first, f"{first}-again") if k in results]
+
+
+def table(results: dict, lengths) -> str:
+    """The medians a setting, each with its change from the reference."""
+    refs = references(results)
+    wide = max(16, *(len(k) for k in results)) + 1
+    out = [f"{'prompt read, ms':{wide}}" + "".join(f"{f'{n} tokens':>16}" for n in lengths)]
     for name, r in results.items():
         cells = []
         for n in lengths:
             ms, ref = median_ms(r, n), statistics.mean(median_ms(results[k], n) for k in refs)
             cells.append(f"{f'{ms:.0f}' + ('' if name in refs else f' ({100 * (ms / ref - 1):+.0f}%)'):>16}")
-        out.append(f"{name:16}" + "".join(cells))
+        out.append(f"{name:{wide}}" + "".join(cells))
     if len(refs) == 2:
-        out.append(f"{'drift':16}" + "".join(
-            f"{f'{100 * (median_ms(results[refs[1]], n) / median_ms(results[first], n) - 1):+.0f}%':>16}" for n in lengths))
-    out.append(f"\n{'Japanese replies':16}{'tok/s':>10}{'drafts kept':>14}{'drafts/window':>16}")
-    for name, r in results.items():
-        q = r["reply"]
-        out.append(f"{name:16}{cell(q['tok_s'], '.1f'):>10}{percent(q['kept']):>14}{cell(q['drafts'], '.2f'):>16}")
+        out.append(f"{'drift':{wide}}" + "".join(
+            f"{f'{100 * (median_ms(results[refs[1]], n) / median_ms(results[refs[0]], n) - 1):+.0f}%':>16}" for n in lengths))
+    for lang in next(iter(results.values())).get("rates", {}):
+        out.append(f"\n{lang + ' replies':{wide}}{'tok/s':>16}{'ms/window':>18}{'drafts kept':>14}{'drafts/window':>16}")
+        rates = {k: r["rates"][lang] for k, r in results.items()}
+
+        def change(name: str, key: str, spec: str, rates=rates) -> str:
+            v, of = rates[name][key], [rates[k][key] for k in refs]
+            if v is None or None in of or name in refs:
+                return cell(v, spec)
+            return f"{v:{spec}} ({100 * (v / statistics.mean(of) - 1):+.1f}%)"
+        for name, q in rates.items():
+            out.append(f"{name:{wide}}{change(name, 'tok_s', '.1f'):>16}{change(name, 'window_ms', '.2f'):>18}"
+                       f"{percent(q['kept']):>14}{cell(q['drafts'], '.2f'):>16}")
+        if len(refs) == 2 and all(rates[k][key] for k in refs for key in ("tok_s", "window_ms")):
+            out.append(f"{'drift':{wide}}" + "".join(
+                f"{f'{100 * (rates[refs[1]][key] / rates[refs[0]][key] - 1):+.1f}%':>{w}}"
+                for key, w in (("tok_s", 16), ("window_ms", 18))))
     if parts := parts_table(results, lengths):
         out.append("\n" + parts)
     return "\n".join(out)
@@ -329,6 +370,8 @@ def again(folder: Path) -> int:
     earlier = ""
     for name, r in results.items():
         r["reads"] = {int(n): t for n, t in r["reads"].items()}
+        if "reply" in r:                # a run before the English questions
+            r["rates"] = {"Japanese": {"window_ms": None, **r["reply"]}}
         r["parts"] = {}
         if (log := folder / f"engine-{name}.log").is_file():
             text = log.read_text(encoding="utf-8", errors="replace")
@@ -346,9 +389,11 @@ def parse(argv: list[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", type=Path, nargs="?")
     ap.add_argument("--again", type=Path, metavar="DIR", help="only print the tables of the run in DIR, counted afresh")
-    ap.add_argument("--only", metavar="LIST", help=f"some of cpuN,cpuN-readM,{','.join(SETTINGS)}; changes are from the first")
+    ap.add_argument("--only", metavar="LIST", help="settings with commas between them; changes are from the first")
+    ap.add_argument("--before", type=Path, metavar="ENGINE", help="the engine of `before`, a build of an earlier commit")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--lengths", default=",".join(map(str, LENGTHS)), metavar="N,N")
+    ap.add_argument("--reply-rounds", type=int, default=2)
     ap.add_argument("--reply-tokens", type=int, default=400)
     ap.add_argument("--port", type=int, default=8097)
     ap.add_argument("--start-timeout", type=float, default=900, metavar="SECONDS")
@@ -366,12 +411,16 @@ def parse(argv: list[str]) -> argparse.Namespace:
         a.lengths = [int(n) for n in a.lengths.split(",")]
     except ValueError:
         ap.error(f"--lengths {a.lengths}: numbers with commas between them")
-    if min(a.lengths) < 40 or a.rounds < 1:
-        ap.error("--lengths from 40 tokens up, --rounds from 1")
-    a.names = a.only.split(",") if a.only else list(DEFAULT)
+    if min(a.lengths) < 40 or min(a.rounds, a.reply_rounds) < 1:
+        ap.error("--lengths from 40 tokens up, --rounds and --reply-rounds from 1")
+    a.names = a.only.split(",") if a.only else (
+        ["before", *DEFAULT, "before-again"] if a.before else [*DEFAULT, "everyday-again"])
     if unknown := [n for n in a.names if setting(n) is None]:
-        ap.error(f"--only {','.join(unknown)}: the settings are cpuN, cpuN-readM, {', '.join(SETTINGS)}")
-    for p, what in ((a.model, "the model"), (a.basalt, "the engine")):
+        ap.error(f"--only {','.join(unknown)}: the settings are cpuN, cpuN-readM, {', '.join(SETTINGS)}, "
+                 f"each with any of +{', +'.join(ADDED)}, +workersN and -again")
+    if a.before is None and any(engine(n, a) is None for n in a.names):
+        ap.error("`before` needs --before ENGINE")
+    for p, what in ((a.model, "the model"), (a.basalt, "the engine"), *([(a.before, "the engine before")] if a.before else [])):
         if not p.is_file():
             ap.error(f"{what} {p} is no file")
     return a
@@ -403,7 +452,7 @@ def main(argv=None) -> int:
     try:
         for name in a.names:
             print(f"\n=== {name} ({time.strftime('%H:%M:%S')}) {' '.join(setting(name))}", flush=True)
-            command = [str(a.basalt.resolve()), "serve", str(a.model.resolve()), *BASE, "--host", "127.0.0.1",
+            command = [str(engine(name, a).resolve()), "serve", str(a.model.resolve()), *BASE, "--host", "127.0.0.1",
                        "--port", str(a.port), *a.extra, *setting(name)]
             server = None
             try:

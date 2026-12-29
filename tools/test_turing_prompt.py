@@ -87,25 +87,43 @@ class RunTest(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def test_every_setting_in_order(self):
-        code, out, _ = self.run_it("--", "--threads-note", "x")
+        code, out, _ = self.run_it("--only", "share1,cpu48,everyday+ahead+q8+workers11,share1-again", "--", "--threads-note", "x")
         self.assertEqual(code, 0, out)
-        self.assertEqual([s[s.index("--exp") + 1] if "--exp" in s else None for s in self.starts],
-                         [None, "prefill_cpu_rows=24", "prefill_cpu_rows=48", "prefill_cpu_rows=96", None])
+        self.assertEqual([[s[i + 1] for i, x in enumerate(s) if x in ("--exp", "--pool-workers")] for s in self.starts],
+                         [[], ["prefill_cpu_rows=48"], ["prefill_cpu_rows=144", "read_ahead=1", "hc_q8=1", "11"], []])
         for s in self.starts:
             self.assertEqual(s[0], "serve")
             self.assertIn("--threads-note", s)
-            self.assertEqual(s[s.index("--short-read") + 1], "256")
+            self.assertNotIn("--short-read", s)
             self.assertEqual(s[s.index("--host") + 1], "127.0.0.1")
         r = json.loads((self.dir / "out" / "results.json").read_text())
         # the prompts fill their length exactly, and every setting reads the same ones
-        self.assertEqual([t["prompt_n"] for t in r["everyday"]["reads"]["300"]], [300, 300])
+        self.assertEqual([t["prompt_n"] for t in r["share1"]["reads"]["300"]], [300, 300])
         self.assertRegex(out, r"cpu48 +40 \(-50%\) +300 \(-50%\)")
         self.assertRegex(out, r"drift +\+0% +\+0%")
-        self.assertRegex(out, r"everyday-again +100\.0 +50\.0% +2\.00")
+        self.assertRegex(out, r"share1-again +100\.0 +200\.00 +50\.0% +2\.00")
+        self.assertRegex(out, r"cpu48 +100\.0 \(\+0\.0%\) +200\.00 \(\+0\.0%\)")
+        self.assertEqual([len(r["cpu48"]["replies"][x]) for x in ("Japanese", "English")], [12, 6])
         self.assertEqual((self.dir / "out" / "engine-cpu48.log").read_text().count("an engine line"), 1)
         # the engine's lines of about 300 tokens, not the one of 120; 20 or 30 of the 600 ms are outside its lending and run
-        self.assertRegex(out, r"everyday 300 +70 +300 +100 +40 +30 +20 +10 +30 +5000 +900 +200 +150 +700 +4000\n")
-        self.assertNotIn("everyday 40 ", out)
+        self.assertRegex(out, r"share1 300 +70 +300 +100 +40 +30 +20 +10 +30 +5000 +900 +200 +150 +700 +4000\n")
+        self.assertNotIn("share1 40 ", out)
+
+    def test_before_is_another_engine(self):
+        with tempfile.TemporaryDirectory() as d:
+            old = Path(d) / "basalt-before"
+            old.write_text(STAND_IN.format(python=sys.executable).replace("args = sys.argv[1:]", 'args = ["old", *sys.argv[1:]]'))
+            old.chmod(0o755)
+            code, out, _ = self.run_it("--before", str(old))
+        self.assertEqual(code, 0, out)
+        self.assertEqual([s[0] for s in self.starts], ["old", *["serve"] * 5, "old"])
+        self.assertEqual(self.starts[0][1:], self.starts[1])
+        self.assertRegex(out, r"\ndrift +\+0\.0% +\+0\.0%")
+
+    def test_before_needs_its_engine(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            P.parse(["m", "--only", "everyday,before"])
+        self.assertIn("--before", err.getvalue())
 
     def test_again_counts_each_start_alone(self):
         run = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -124,14 +142,16 @@ class RunTest(unittest.TestCase):
     def test_names(self):
         self.assertEqual(P.setting("cpu144-read64-again"),
                          ["--prefill-cpu-share", "1", "--short-read", "64", "--exp", "prefill_cpu_rows=144"])
-        self.assertEqual(P.setting("everyday-again"), P.EVERYDAY)
+        self.assertEqual(P.setting("everyday-again"), P.setting("before"))
+        self.assertEqual(P.setting("everyday+q8")[-2:], ["--exp", "hc_q8=1"])
+        self.assertIsNone(P.setting("everyday+q9"))
         self.assertIsNone(P.setting("cpu"))
 
     def test_a_setting_that_does_not_start_leaves_the_others(self):
-        code, out, _ = self.run_it("--only", "original,workers11,cpu144", BROKEN="--pool-workers")
+        code, out, _ = self.run_it("--only", "original,original+workers11,cpu144", BROKEN="--pool-workers")
         self.assertEqual(code, 1)
         self.assertIn("exit code 1", out)
-        self.assertIn("failed: workers11", out)
+        self.assertIn("failed: original+workers11", out)
         self.assertEqual(sorted(json.loads((self.dir / "out" / "results.json").read_text())), ["cpu144", "original"])
 
     def test_a_card_in_use_is_refused(self):
