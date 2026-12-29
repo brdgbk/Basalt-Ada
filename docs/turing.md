@@ -80,6 +80,26 @@ The summary lists each step as ok or failed and the `basalt serve` line with the
   windows of up to N tokens. The `--exp hc_read=1|2|3` switch picks among the BF16 reads, which this model's FP8 pack
   does not run.
 
+## Prompts
+
+`tools/turing_prompt.py MODEL.basalt` times how long the card reads Japanese prompts of about 40 to 3000 tokens, with one
+server start a setting. Stop the running server first: it refuses to start while the card is in use.
+
+An expert the card does not hold is either copied over the link or computed by the CPU. On a 2.9 GB/s eGPU one copy
+takes about 0.6 ms, and the default split was chosen for a faster link, so a prompt of about 100 tokens took 1.25 s.
+
+| Setting | Flags beside the everyday start |
+| --- | --- |
+| `base`, `base-again` | none; the second run, last, shows how far the numbers move by themselves |
+| `share1` | `--prefill-cpu-share 1`: the CPU computes every prompt expert with 8 rows or fewer (default 0.6 of them) |
+| `share1-short` | the same with `--short-read 256`: prompts of up to 256 tokens (default 64) are read through decode windows |
+| `workers11`, `workers15` | `--pool-workers 11` and `15`, only with `--workers` |
+
+Each start also answers six Japanese questions, for the reply rate and the share of drafts kept. The summary gives the
+median read of each length and its change from `base`. A change within the `base drift` row says nothing. `--rounds N`,
+`--lengths N,N`, `--only LIST` and flags after `--` change the run; `results.json` and the logs stay in
+`turing-prompt-DATE`. The CPU rounds an expert differently from the GPU, so a reply's text can differ between settings.
+
 ## Quality
 
 `tools/turing_quality.sh MODEL.basalt [REF.safetensors]` scores the pack against its BF16 reference with the

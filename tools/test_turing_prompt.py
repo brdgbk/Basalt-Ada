@@ -1,0 +1,124 @@
+"""turing_prompt.py: a whole run against a stand-in for `basalt serve`, and the table's arithmetic."""
+import contextlib
+import io
+import json
+import os
+import socket
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import turing_prompt as P  # noqa: E402
+
+# a token a character; a prompt costs 2 ms a token, half of it with --prefill-cpu-share 1. `BROKEN` in the
+# environment names a flag it exits on.
+STAND_IN = textwrap.dedent('''\
+    #!{python}
+    import json, os, sys, time
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    args = sys.argv[1:]
+    with open(os.environ["SEEN"], "a") as f:
+        f.write(json.dumps(args) + "\\n")
+    if os.environ.get("BROKEN") in args:
+        sys.exit("unknown flag")
+    print("[server] engine log: " + os.environ["ENGINE_LOG"], flush=True)
+    per = 1.0 if "--prefill-cpu-share" in args else 2.0
+    asked = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def reply(self, body):
+            b = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+        def do_GET(self):
+            asked.append(self.path)
+            ready = asked.count("/health") > 1
+            self.reply({{"loaded": ready, "loading": not ready}} if self.path == "/health" else {{"data": [{{"id": "m"}}]}})
+        def do_POST(self):
+            r = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/apply-template":
+                return self.reply({{"prompt": "<user>" + r["messages"][0]["content"]}})
+            if self.path == "/tokenize":
+                return self.reply({{"tokens": list(range(len(r["content"])))}})
+            n = len("<user>" + r["messages"][0]["content"])
+            self.reply({{"timings": {{"cache_n": 0, "prompt_n": n, "prompt_ms": per * n, "predicted_n": r["max_tokens"],
+                                    "predicted_ms": 10.0 * r["max_tokens"], "draft_n": 40, "draft_n_accepted": 20,
+                                    "decode_windows": 20}}}})
+
+    HTTPServer(("127.0.0.1", int(args[args.index("--port") + 1])), Handler).serve_forever()
+    ''')
+
+
+@unittest.skipIf(os.name == "nt", "a POSIX script stands in for the engine")
+class RunTest(unittest.TestCase):
+    def run_it(self, *args, used=0, **env):
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        exe, model, log = self.dir / "basalt", self.dir / "m.basalt", self.dir / "engine.log"
+        exe.write_text(STAND_IN.format(python=sys.executable))
+        exe.chmod(0o755)
+        model.write_text("")
+        log.write_text("an engine line\n")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        env = {"SEEN": str(self.dir / "seen"), "ENGINE_LOG": str(log), **env}
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env), mock.patch.object(P, "card_used_mib", return_value=used), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = P.main([str(model), "--basalt", str(exe), "--port", str(port), "--out", str(self.dir / "out"),
+                           "--rounds", "2", "--lengths", "40,300", *args])
+        seen = self.dir / "seen"
+        self.starts = [json.loads(x) for x in seen.read_text().splitlines()] if seen.exists() else []
+        return code, out.getvalue(), err.getvalue()
+
+    def test_every_setting_in_order(self):
+        code, out, _ = self.run_it("--", "--threads-note", "x")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.starts), 4)
+        self.assertEqual([("--prefill-cpu-share" in s, "--short-read" in s) for s in self.starts],
+                         [(False, False), (True, False), (True, True), (False, False)])
+        for s in self.starts:
+            self.assertEqual(s[0], "serve")
+            self.assertIn("--threads-note", s)
+            self.assertEqual(s[s.index("--host") + 1], "127.0.0.1")
+        r = json.loads((self.dir / "out" / "results.json").read_text())
+        # the prompts fill their length exactly, and every setting reads the same ones
+        self.assertEqual([t["prompt_n"] for t in r["base"]["reads"]["300"]], [300, 300])
+        self.assertRegex(out, r"share1 +40 \(-50%\) +300 \(-50%\)")
+        self.assertRegex(out, r"base drift +\+0% +\+0%")
+        self.assertRegex(out, r"base-again +100\.0 +50\.0% +2\.00")
+        self.assertEqual((self.dir / "out" / "engine-share1.log").read_text(), "an engine line\n")
+
+    def test_a_setting_that_does_not_start_leaves_the_others(self):
+        code, out, _ = self.run_it("--only", "base,workers11,share1", BROKEN="--pool-workers")
+        self.assertEqual(code, 1)
+        self.assertIn("exit code 1", out)
+        self.assertIn("failed: workers11", out)
+        self.assertEqual(sorted(json.loads((self.dir / "out" / "results.json").read_text())), ["base", "share1"])
+
+    def test_a_card_in_use_is_refused(self):
+        code, _, err = self.run_it(used=9000)
+        self.assertEqual(code, 2)
+        self.assertIn("9000 MiB in use", err)
+        self.assertEqual(self.starts, [])
+
+
+class PromptTest(unittest.TestCase):
+    def test_lengths_and_starts(self):
+        texts = {(n, r): P.prompt_text(n, r, len) for n in P.LENGTHS for r in range(3)}
+        for (n, _), t in texts.items():
+            self.assertEqual(len(t), n)
+            self.assertTrue(t.endswith(P.ENDING))
+        self.assertEqual(len({t[:t.index('。')] for t in texts.values()}), len(texts))
+        self.assertEqual(texts[100, 0], P.prompt_text(100, 0, len))
+
+
+if __name__ == "__main__":
+    unittest.main()
