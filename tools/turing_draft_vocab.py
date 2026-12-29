@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Makes Qwen4's draft vocabulary cover Japanese and times whether that helps (docs/turing.md, "Draft vocabulary").
+"""Fits Qwen4's draft vocabulary to Japanese and times whether that helps (docs/turing.md, "Draft vocabulary").
 
   python3 tools/turing_draft_vocab.py MODEL.basalt [--lists LIST] [--stop-below PCT] [-- SERVER_ARGS...]
   python3 tools/turing_draft_vocab.py --again DIR      the tables of a finished run once more
 
-The MTP drafter proposes only tokens of the pack's list and up to 512 tokens the conversation brought up. The shipped list was
-chosen from English requests and coding sessions. One run, with turing_prompt.py's `everyday` flags:
+The MTP drafter proposes only tokens of the pack's list and up to 512 tokens the conversation brought up, and reads one head row
+for each of them at every draft step. So a list can cost speed in two ways: by lacking tokens, and by being long. Packs differ:
+the repository's data/draft-vocab/qwen4-mtp.txt holds 24,000 tokens, chosen from English requests and coding sessions; an older
+pack holds 40,282 and an added tier of 65,774, which is read for 32 windows after one of its tokens came. One run, with
+turing_prompt.py's `everyday` flags:
 
-  1. The model answers 36 of the 180 Japanese requests below. From the share of its tokens that the list lacked when they came
-     follows about how much a list without gaps could give at most; the run ends here when that is under --stop-below
-     percent (2).
-  2. It answers the rest. The tokens the pack's list lacks go into the new lists, written to OUT as int32 ids:
-       add      one tier: the pack's list and these tokens, all scored at each draft step
-       tier     the pack's list, and these as the added tier: scored for 32 windows after one of them came
-       addN, tierN     only the N most used of these tokens
+  1. The model answers 36 of the 180 Japanese requests below. The tool counts the tokens the list lacked when they came and
+     the rows a draft step read. The run ends here when a list without gaps could give less than --stop-below percent (2) and
+     the pack's list is no longer than one and a half times the repository's.
+  2. The model answers the rest, and new lists are written to OUT as int32 ids:
+       short    the repository's list and the tokens of these replies, in one tier
+       ship     the repository's list as it is
+       add      the pack's list and the tokens of these replies it lacks
+       tier     the pack's list, and those tokens in the added tier
+       shortN, addN, tierN     only the N most used of the tokens
   3. The pack's list, each new list and the pack's list again answer other questions, which no list saw: 20 in Japanese, 3 in
      English, 3 for code and 3 for tool calls, --rounds times each. A change is the mean over the questions of the reply
      rate's change from the pack's two starts, with its standard error.
@@ -38,7 +43,10 @@ import turing_prompt as P  # noqa: E402
 from japanese_check import QUESTIONS  # noqa: E402
 
 CONTEXT_ROWS, PROMPT_ROWS = 512, 384     # kDraftCtxRows and kDraftCtxPromptRows of decode/mtp/common.hpp
+TIER_WINDOWS = 32                        # how long the added tier is read after one of its tokens (MtpDrafter::draft_rows)
 FIRST_LOOK = 36                          # replies before the first decision
+SHIPPED = ROOT / "data" / "draft-vocab" / "qwen4-mtp.txt"
+LISTS = ("short", "ship", "add", "tier")
 KINDS = (
     "{}について、初めての人にもわかるように説明してください。",
     "{}でよくある失敗と、その防ぎ方を教えてください。",
@@ -163,15 +171,18 @@ def pack_list(model: Path) -> list[int]:
     return list(struct.unpack(f"<{len(raw) // 4}i", raw))
 
 
-def make_list(name: str, pack: list[int], used: Counter) -> list[int] | None:
-    """The ids of a new list in file order, or None for a name that is none."""
+def shipped_list() -> list[int]:
+    return [int(x) for line in SHIPPED.read_text().splitlines() if not line.startswith("#") for x in line.split()]
+
+
+def make_list(name: str, pack: list[int], shipped: list[int], used: Counter) -> list[int]:
+    """The ids of a new list in file order."""
     kind = name.rstrip("0123456789")
-    if kind not in ("add", "tier"):
-        return None
-    base, added = tiers(pack)
-    have = set(pack)
-    more = [t for t, _ in used.most_common() if t not in have][:int(name[len(kind):] or len(used))]
-    if kind == "add":
+    old = shipped if kind in ("short", "ship") else pack
+    base, added = tiers(old)
+    have = set(old)
+    more = [] if kind == "ship" else [t for t, _ in used.most_common() if t not in have][:int(name[len(kind):] or len(used))]
+    if kind != "tier":
         return sorted([*base, *more]) + added
     added = sorted([*added, *more])
     if added and added[0] > base[-1]:
@@ -179,25 +190,45 @@ def make_list(name: str, pack: list[int], used: Counter) -> list[int] | None:
     return base + added
 
 
-def missed(prompt: list[int], reply: list[int], listed: set[int]) -> int:
-    """How many of the reply's tokens the drafter could not propose when they came, as far as the text shows: neither listed
-    (in either tier) nor in the prompt or the reply before them. The model's own likely tokens take context rows too, so the drafter can know
-    a few more, or fewer when they fill the rows."""
+def follow(prompt: list[int], reply: list[int], ids: list[int], per_window: float) -> tuple[int, int]:
+    """How many of the reply's tokens the drafter could not propose when they came, as far as the text shows (neither in a
+    tier being read nor in the prompt or the reply before them), and how many came while the added tier was read. The model's
+    own likely tokens take context rows too, so the drafter can know a few more, or fewer when they fill the rows."""
+    base, added = map(set, tiers(ids))
     rows: set[int] = set()
     for t in reversed(prompt):
-        if t not in listed and len(rows) < PROMPT_ROWS:
+        if t not in base and t not in added and len(rows) < PROMPT_ROWS:
             rows.add(t)
-    n = 0
+    lacked = active = 0
+    left = 0.0                          # tokens until the added tier is left again
     for t in reply:
-        if t not in listed and t not in rows:
-            n += 1
-            if len(rows) < CONTEXT_ROWS:
-                rows.add(t)
-    return n
+        active += left > 0
+        if t in added:
+            lacked += left <= 0
+            left = TIER_WINDOWS * per_window
+        else:
+            left -= 1
+            if t not in base and t not in rows:
+                lacked += 1
+                if len(rows) < CONTEXT_ROWS:
+                    rows.add(t)
+    return lacked, active
 
 
-def missed_share(rows: list[dict], listed: set[int]) -> float:
-    return sum(missed(r["prompt"], r["reply"], listed) for r in rows) / max(1, sum(len(r["reply"]) for r in rows))
+def shares(rows: list[dict], ids: list[int]) -> tuple[float, float]:
+    """follow() over all replies, as shares of their tokens."""
+    q = P.reply_rate([r["timings"] for r in rows])
+    windows = sum(r["timings"].get("decode_windows") or 0 for r in rows)
+    per_window = q["tokens"] / windows if windows else 1.0
+    each = [follow(r["prompt"], r["reply"], ids, per_window) for r in rows]
+    n = max(1, sum(len(r["reply"]) for r in rows))
+    return sum(x[0] for x in each) / n, sum(x[1] for x in each) / n
+
+
+def rows_read(ids: list[int], active: float) -> int:
+    """The head rows of a draft step, on average."""
+    base, added = tiers(ids)
+    return round(len(base) + CONTEXT_ROWS + active * len(added))
 
 
 def most_gain(share: float, timings: list[dict]) -> float:
@@ -257,12 +288,12 @@ def change(rows: list[dict], refs: list[list[dict]]) -> tuple[float, float] | No
     return 100 * statistics.mean(logs), 100 * statistics.stdev(logs) / math.sqrt(len(logs))
 
 
-def table(results: dict, listed: dict[str, set[int]]) -> str:
+def table(results: dict, lists: dict[str, list[int]]) -> str:
     refs = [k for k in ("pack", "pack-again") if k in results]
     out = []
     for g in GROUPS:
         out.append(f"\n{g + ' replies':20}{'tok/s':>8}{'change':>17}{'ms/window':>11}{'drafts kept':>13}{'drafts/window':>15}"
-                   + (f"{'not in list':>13}" if g == "Japanese" else ""))
+                   + (f"{'not in list':>13}{'rows a step':>13}" if g == "Japanese" else ""))
         for name, r in results.items():
             q = P.reply_rate([x["timings"] for x in r[g]])
             # each of the pack's starts against the other one: what the numbers move by themselves
@@ -271,7 +302,9 @@ def table(results: dict, listed: dict[str, set[int]]) -> str:
             line = (f"{name:20}{P.cell(q['tok_s'], '.1f'):>8}{'-' if c is None else f'{c[0]:+.1f}% +/- {c[1]:.1f}':>17}"
                     f"{P.cell(q['window_ms'], '.2f'):>11}{P.percent(q['kept']):>13}{P.cell(q['drafts'], '.2f'):>15}")
             if g == "Japanese":
-                line += f"{P.percent(missed_share(r[g], listed[name.removesuffix('-again')])):>13}"
+                ids = lists[name.removesuffix("-again")]
+                lacked, active = shares(r[g], ids)
+                line += f"{P.percent(lacked):>13}{rows_read(ids, active):>13,}"
             out.append(line)
     return "\n".join(out).lstrip("\n")
 
@@ -293,10 +326,9 @@ def verdict(results: dict, out: Path) -> str:
 
 def again(folder: Path) -> int:
     saved = json.loads((folder / "results.json").read_text(encoding="utf-8"))
-    lists = {k: set(v) for k, v in saved["lists"].items()}
     print(f"=== summary of {folder}\n{saved['look']}\n")
     if saved["results"]:
-        print(table(saved["results"], lists) + "\n\n" + verdict(saved["results"], folder.resolve()))
+        print(table(saved["results"], saved["lists"]) + "\n\n" + verdict(saved["results"], folder.resolve()))
     return 0
 
 
@@ -308,7 +340,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", type=Path, nargs="?")
     ap.add_argument("--again", type=Path, metavar="DIR")
-    ap.add_argument("--lists", default="add,tier", metavar="LIST", help="new lists to time: add, tier, addN, tierN")
+    ap.add_argument("--lists", default="short,ship", metavar="LIST",
+                    help="new lists to time: short, ship, add, tier, shortN, addN, tierN")
     ap.add_argument("--stop-below", type=float, default=2.0, metavar="PCT", help="0 goes on whatever the first look says")
     ap.add_argument("--rounds", type=int, default=2)
     ap.add_argument("--reply-tokens", type=int, default=400)
@@ -323,8 +356,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     if a.model is None:
         ap.error("which MODEL.basalt?")
     a.names = a.lists.split(",")
-    if bad := [n for n in a.names if n.rstrip("0123456789") not in ("add", "tier")]:
-        ap.error(f"--lists {','.join(bad)}: the lists are add, tier, addN and tierN")
+    if bad := [n for n in a.names if n.rstrip("0123456789") not in LISTS or n.startswith("ship") and n != "ship"]:
+        ap.error(f"--lists {','.join(bad)}: the lists are {', '.join(LISTS)}, shortN, addN and tierN")
     if a.rounds < 1 or a.reply_tokens < 32:
         ap.error("--rounds from 1, --reply-tokens from 32")
     for p, what in ((a.model, "the model"), (a.basalt, "the engine")):
@@ -341,11 +374,12 @@ def main(argv=None) -> int:
     if used_mib is not None and used_mib > P.USED_MIB:
         print(f"the card has {used_mib} MiB in use: stop the running server first", file=sys.stderr)
         return 2
-    pack = pack_list(a.model)
+    pack, shipped = pack_list(a.model), shipped_list()
     lists = {"pack": pack}
     a.out.mkdir(parents=True, exist_ok=True)
     out, t0 = a.out.resolve(), time.monotonic()
-    print(f"model {a.model.name}; the pack's list holds {len(pack)} tokens", flush=True)
+    print(f"model {a.model.name}; the pack's list holds {len(pack):,} tokens ({', '.join(f'{len(t):,}' for t in tiers(pack) if t)} "
+          f"by tier), the repository's {len(shipped):,}", flush=True)
     results: dict = {}
     look = ""
 
@@ -366,15 +400,17 @@ def main(argv=None) -> int:
         server.chat("こんにちは。", 64, 1)
         asked, listed = requests(), set(pack)
         rows = collect(server, asked[:FIRST_LOOK], 0, a)
-        share = missed_share(rows, listed)
+        share, active = shares(rows, pack)
         gain = 100 * most_gain(share, [r["timings"] for r in rows])
         look = (f"the pack's list lacked {100 * share:.1f}% of the tokens of {len(rows)} Japanese replies when they came: "
-                f"a list without gaps could make them about {gain:.1f}% faster at most")
-        print("  " + look, flush=True)
+                f"a list without gaps could make them about {gain:.1f}% faster at most\n"
+                f"a draft step read {rows_read(pack, active):,} rows on average (the added tier {100 * active:.0f}% of the time); "
+                f"the repository's list takes {rows_read(shipped, 0):,}")
+        print("  " + look.replace("\n", "\n  "), flush=True)
         save()
-        if gain < a.stop_below:
-            print(f"\n=== summary\n{look}\nthat is under {a.stop_below:g}%, so no list was made: the list is not what holds "
-                  "Japanese back. --stop-below 0 goes on all the same.")
+        if gain < a.stop_below and len(pack) <= 1.5 * len(shipped):
+            print(f"\n=== summary\n{look}\nno gap worth {a.stop_below:g}% and no long list, so no list was made: the list is not "
+                  "what holds Japanese back. --stop-below 0 goes on all the same.")
             return 0
         rows += collect(server, asked[FIRST_LOOK:], FIRST_LOOK, a)
         used = Counter(t for r in rows for t in r["reply"])
@@ -384,7 +420,7 @@ def main(argv=None) -> int:
         (out / "replies.jsonl").write_text("".join(json.dumps({"question": q, "reply": r["text"]}, ensure_ascii=False) + "\n"
                                                    for q, r in zip(asked, rows, strict=True)), encoding="utf-8")
         for name in a.names:
-            lists[name] = make_list(name, pack, used)
+            lists[name] = make_list(name, pack, shipped, used)
             (out / f"{name}.i32").write_bytes(struct.pack(f"<{len(lists[name])}i", *lists[name]))
         save()
         for name in ["pack", *a.names, "pack-again"]:     # every one from a new start: the experts on the card follow the replies
@@ -404,7 +440,7 @@ def main(argv=None) -> int:
             server.stop()
     text = look
     if results:
-        text += "\n\n" + table(results, {k: set(v) for k, v in lists.items()}) + "\n\n" + verdict(results, out)
+        text += "\n\n" + table(results, lists) + "\n\n" + verdict(results, out)
     if failed:
         text += f"\n\nfailed: {', '.join(failed)}"
     (out / "summary.txt").write_text(text + "\n", encoding="utf-8")
