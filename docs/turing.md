@@ -274,7 +274,7 @@ These fix replies, not speed, and touch no kernel. The first column is upstream'
 | 90ef86c52, 0a021edb5 | a text argument left empty and closed after one newline was refused, so a `patch` that deletes text or a write of an empty file went on into the next argument |
 | 541a7347b | a JSON object with 5 or 6 required keys had to come in the declared order |
 | 5e0844276 | `1e-05` was refused after `1e-0` |
-| 581385de7 | a tool schema whose `allOf` merges the object it sits in crashed the engine; it is a 400 now |
+| 581385de7 | a tool schema whose `allOf` merges the object it sits in crashed the engine; the request is refused now |
 | 0b6f9bf1a, 3c4ffc058 | `"$ref": "#"` in a response format was refused; a property such as `date_time` replaced a built-in rule |
 | edd001cb3 | text behind a `$ref` to a string was read as JSON: `1.10` became 1.1 |
 | 45aab15e6 (Qwen4 part), b38b9f9b5 | with `--no-grammar`, an argument that quotes the end of a call, and a call that ends inside an argument |
