@@ -265,6 +265,40 @@ Left out: 0a7208ec (router and expert plan in one launch) needs every expert in 
 66f715ca2 (int8 prompt experts below sm_100) touches prompts only and collides with this branch's own path; 13b68d82 (worker count
 by trial) collides in ten files, and `--pool-workers` already sets the count by hand; 14f77c08 changes a route Turing does not take.
 
+### Tool calls and the server
+
+These fix replies, not speed, and touch no kernel. The first column is upstream's commit.
+
+| Upstream | What failed on this branch before |
+| --- | --- |
+| 90ef86c52, 0a021edb5 | a text argument left empty and closed after one newline was refused, so a `patch` that deletes text or a write of an empty file went on into the next argument |
+| 541a7347b | a JSON object with 5 or 6 required keys had to come in the declared order |
+| 5e0844276 | `1e-05` was refused after `1e-0` |
+| 581385de7 | a tool schema whose `allOf` merges the object it sits in crashed the engine; it is a 400 now |
+| 0b6f9bf1a, 3c4ffc058 | `"$ref": "#"` in a response format was refused; a property such as `date_time` replaced a built-in rule |
+| edd001cb3 | text behind a `$ref` to a string was read as JSON: `1.10` became 1.1 |
+| 45aab15e6 (Qwen4 part), b38b9f9b5 | with `--no-grammar`, an argument that quotes the end of a call, and a call that ends inside an argument |
+| 09ba19058, 30161e448, 79afb4ee1 | half of a surrogate pair in a prompt or in a call's arguments ended the request with an error |
+
+Not needed here: 51bead446 and d9ee64807 mend a rule limit that a922b536f set after this branch started, and 12 tools of 50 bounded
+lists each parse here in 0.2 s; eaa4a0a75 and 2e3f08412 concern calls written as one JSON object, which Qwen4's are not; 330d87d52
+concerns several slots. Left out: 4e8150fc8 (a stop that arrives before its request starts) changes the command loop's threads and
+could not be tried on a card.
+
+## Behavior
+
+`tools/turing_behavior.py MODEL.basalt` checks what a pack says. Stop the running server first. It fits a pack whose weights were
+changed, which the score below does not.
+
+- **recall:** chats of 8,000 to 62,000 tokens (`--lengths`) with tools offered, eight facts spread from start to end among look-alikes.
+  Three turns ask for four facts, the other four, and a tool call with one of them.
+- **tools:** 14 requests with one right answer, among them an empty argument, an empty choice, nested objects, `1e-05`, `1.10`, code,
+  two calls at once, a list of 53 tools and a run of several turns. Each comes whole, streamed, and streamed with thinking.
+
+`broken` is a reply no client can use (an error, a call cut off or left as text, arguments that break the schema) and points at the
+engine or the server. `other` is a sound reply that is not the one asked for and mostly the model's choice. `--before ENGINE` repeats
+the tool part with an earlier build of the engine under the same Python server.
+
 ## Quality
 
 `tools/turing_quality.sh MODEL.basalt [REF.safetensors]` scores the pack against its BF16 reference with the
