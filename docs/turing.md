@@ -265,6 +265,43 @@ Left out: 0a7208ec (router and expert plan in one launch) needs every expert in 
 66f715ca2 (int8 prompt experts below sm_100) touches prompts only and collides with this branch's own path; 13b68d82 (worker count
 by trial) collides in ten files, and `--pool-workers` already sets the count by hand; 14f77c08 changes a route Turing does not take.
 
+### Picks of December 31
+
+Read against upstream up to bfaaa75ab and the Ada fork's main up to d19f97344 (0.12.0), for one card, one slot, Qwen4 with NVFP4
+experts and the MTP drafter. Everything here is always on.
+
+| Upstream | What changes |
+| --- | --- |
+| dd1a20aeb | the n-gram rows read ahead for the next drafts belong to the chat being decoded. Before, a reply's windows found none of theirs read ahead and waited for the SSD |
+| c69064cb2 | the last piece of a prompt does not gather its n-gram rows twice |
+| 73561cd6e | the experts a long prompt pushed out of VRAM come back in the order the reply uses them |
+| 59b6c3a7e | the VRAM a long chat's KV took goes back to the expert cache once the chat is dropped, in 8 MiB pieces |
+| ee10d62e3 | the router and peer kernels fence towards the host once a launch, not once a block |
+| ab6f1fa3b | E2M1 weights widen to FP16 by byte permutes instead of a table in memory, the same values for every code |
+| 25f844cca, f06b381f0, b45bbe463, 41814ae58 | missing barriers in the sampler, the head's draft ranks, the expert tiles and the hyper-connection read |
+| 559bbe58b | a CPU worker that wakes late no longer reads the pool's mode while it changes |
+| 5a0bcb757 | a token drawn again because the grammar refused the first one takes a fresh random number. It took the refused one's, which favored some of the allowed tokens |
+| d0be55826 | the first draft the grammar refuses still gives its place in the window to the token drawn there |
+| 214461c45 | a long streamed argument is not searched from its start at every token |
+| c0ba628be | a card that drops off the bus is named in the error, and failed restarts wait longer each time |
+| 1f83d83f2 | a slow SSD read that still arrives does not count as a stall |
+| 95800cd12, db14bdf1d | with `--conversation-cache-mib`, a chat resumed from an earlier turn is found at that turn, not only at its start |
+
+Tests that need upstream's later files were left out of 41814ae58, c0ba628be and c69064cb2. 95800cd12 and db14bdf1d are written
+against this branch's cache.
+
+Left out:
+
+- **All of 0.12.0:** a trial merge of the fork's main stops in 63 files, many of them kernels that would need sm_75 code and 64 KB of
+  shared memory again. Upstream's own figures for Qwen4 on one card moved by 2 to 3% from 0.10 to 0.11.
+- **f05e0ba87** (the decode thread reads the n-gram rows from the SSD itself): rewrites the reader's threads, a day old when read, and
+  half of what it saves comes from reader threads this branch does not have.
+- **10f5bbd33** (a small bias of drafts at a temperature above 0): conflicts in eight files, among them the sampler's.
+- **ab7517c29** (past 2051 tokens the newest 1 to 3 cells are always attended): changes the selection kernels, and upstream's scores
+  before and after are the same within their error.
+- **dda17f1ae** (the prompt's FP16 products below sm_90): prompts only, and this branch has its own path there.
+- **Fixes for what does not run here:** several slots, DFlash 2, mixed-size or EXL3 packs, a KV cache streamed from RAM, other models.
+
 ### Tool calls and the server
 
 These fix replies, not speed, and touch no kernel. The first column is upstream's commit.
