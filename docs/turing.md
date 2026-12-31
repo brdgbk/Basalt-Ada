@@ -299,6 +299,14 @@ changed, which the score below does not.
 engine or the server. `other` is a sound reply that is not the one asked for and mostly the model's choice. `--before ENGINE` repeats
 the tool part with an earlier build of the engine under the same Python server.
 
+On the 2080 Ti (f8c69c031, a Japanese fine-tune of Qwen4-35B-A3B, `--before` the build without these fixes; one run, 4 minutes):
+
+- **recall:** 8 of 8 facts and the tool call at all five lengths, 7,986 to 61,958 tokens. The longest was read in 20.1 s, and the
+  later turns reused 99-100% of it.
+- **tools:** 38 of 42 as asked against 35 of 42 before, none broken in either. The difference is `1e-05`, which the earlier engine
+  turned into `1.0` three times of three. The four others are the model's: it made the empty file with `touch` (three times) and
+  read the file before a deletion (once). So a `write_file` with empty content has not run on the card.
+
 ## Quality
 
 `tools/turing_quality.sh MODEL.basalt [REF.safetensors]` scores the pack against its BF16 reference with the
