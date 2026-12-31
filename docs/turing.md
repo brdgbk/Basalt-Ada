@@ -287,6 +287,23 @@ experts and the MTP drafter. Everything here is always on.
 | 1f83d83f2 | a slow SSD read that still arrives does not count as a stall |
 | 95800cd12, db14bdf1d | with `--conversation-cache-mib`, a chat resumed from an earlier turn is found at that turn, not only at its start |
 
+On the 2080 Ti (70665adc3 against f8c69c031, Qwen4-35B-A3B ja-clean with the Japanese MTP weights and the short draft vocabulary,
+the old engine first and last):
+
+| | old engine, first and last | new engine |
+| --- | --- | --- |
+| Japanese replies, tok/s | 121.2, 120.5 | 122.9 (+1.7%) |
+| English replies, tok/s | 121.4, 121.1 | 123.2 (+1.6%) |
+| 100 tokens read, ms | 327, 326 | 361 (+11%) |
+| 1000 tokens read, ms | 764, 764 | 800 (+5%) |
+| 500, 2000 and 3000 tokens read | | +1% each |
+
+The share of drafts kept did not move. The first round of prompts took as long as before; the later rounds, whose short prompts
+follow a 3000-token one, are where the time went. That fits 59b6c3a7e, which unmaps a long chat's KV when a shorter one comes, but
+the commits were not timed one by one. `tools/turing_behavior.py`: 38 of 42 tool calls as asked against 37 before, none broken, and
+8 of 8 facts at every length to 61,958 tokens. Of 37 GPU tests on the kernels touched, 31 passed, 5 do not run on this card and
+`dec_commit_lazy` failed on a timing (see [below](#tests-a-turing-build-does-not-run-or-that-fail-there)).
+
 Tests that need upstream's later files were left out of 41814ae58, c0ba628be and c69064cb2. 95800cd12 and db14bdf1d are written
 against this branch's cache.
 
@@ -426,6 +443,9 @@ The KV cache is int8 (the default here) or NVFP4: an FP16 cache's attention tile
   models' prompt attention, 80 to 100 KB a block) and `exl3_gpu_parity` (the EXL3 dequantizer). Qwen4 reads neither.
 - `prefill_fp4_test` checks the FP4-rounded activations of sm_120's native product. The Ada and Turing kernel keeps
   FP16 activations, so its A4 checks fail while its output against double passes.
+- `dec_commit_lazy` can fail with "L2 does not speed the projection up (no power)" while the state is right. It asks a repeat of an
+  8.9 MB projection to take at most 75% of its time from memory. The card's L2 is smaller than that, and it took 82% (23.3 against
+  28.4 us) in one run. The test also covers `--exp read_ahead=1`, which is off.
 - `prefill_fused_iq_test` expects the v1 fused kernels for IQ-quantized experts, which are off on Turing.
 - Bitwise checks against cuBLAS's BF16 product or a frozen sm_89 hash take Turing's own sums: cuBLAS runs BF16 there
   without BF16 tensor cores, and an f16 m16n8k16 runs as two k8 steps.
