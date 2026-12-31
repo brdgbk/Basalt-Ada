@@ -204,6 +204,23 @@ int run_prefix_anchor_test() {
         splice_held(from.data(), m, prompt.data(), (int64_t) prompt.size(), out);
         const auto after = cache.best(out, {}, true);
         check(after.tokens == 7 && after.live, "respelled, the prompt reaches the parked conversation's live end");
+        // A prompt that leaves the conversation before its live end (its last message edited) meets the turn's checkpoint.
+        const Ids edited = {10, 11, 3, 4, 6, 5, 5, 6};
+        HeldMeet c;
+        Ids checkpoint;
+        int checkpoints = 0;
+        cache.each_live_ids(true, [&](const Ids& ids) { check(!meet(edited, ids).respelled(), "the edited prompt leaves the live end"); });
+        cache.each_checkpoint_ids(true, [&](const Ids& ids) {
+            ++checkpoints;
+            const HeldMeet k = meet(edited, ids);
+            if (k.held > c.held) { c = k; checkpoint = ids; }
+        });
+        check(checkpoints == 2, "each_checkpoint_ids offers the checkpoints of the wanted control-vector state");
+        check(c.held == 6 && c.resume == 5 && c.respelled(), "the parked checkpoint meets the edited prompt");
+        Ids edited_out;
+        splice_held(checkpoint.data(), c, edited.data(), (int64_t) edited.size(), edited_out);
+        const auto turn = cache.best(edited_out, {}, true);
+        check(turn.tokens == 6 && !turn.live, "respelled, the edited prompt reaches the parked checkpoint");
         SavedConversation pictured = parked({10, 11, 6, 6, 6}, true);   // another conversation, with a picture
         pictured.live.imgs = {{2, 99}};
         cache.put(std::move(pictured));

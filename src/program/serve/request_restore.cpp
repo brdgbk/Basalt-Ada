@@ -3,6 +3,8 @@
 #include "prompt_parts.hpp"
 #include "request.hpp"
 
+#include <span>
+
 namespace basalt::program::serve {
 
 // ---- where this request starts reading: the live session, or a checkpoint, whose tokens and pictures are
@@ -26,7 +28,7 @@ bool Request::starts_with(const std::vector<int32_t>& pre, const std::vector<Img
 void Request::respell_prompt() {
     if (geni || ppl != nullptr || !runtime_.text_tokenizer_note.empty()) return;
     const auto bytes = [this](int32_t id) { return runtime_.token_bytes(id); };
-    const std::vector<int32_t>* best = nullptr;
+    std::span<const int32_t> best;
     HeldMeet meet;
     std::string from;
     const int64_t first_image = runtime_.req_imgs.empty() ? -1 : runtime_.req_imgs.front().start;
@@ -35,7 +37,7 @@ void Request::respell_prompt() {
     int64_t best_cap = 0;
     HeldMeet left;            // the longest spelling the cells alone left
     std::string left_from;
-    const auto offer = [&](const std::vector<int32_t>& held, const auto& name) {
+    const auto offer = [&](std::span<const int32_t> held, const auto& name) {
         if ((int64_t) held.size() <= meet.held) return false;
         const HeldMeet m = meet_held(ids32.data(), n, held.data(), (int64_t) held.size(), true, bytes);
         const RespellRefusal refusal = respell_refusal(m, meet, n, want, ctx, req_clip, first_image, runtime_.admit_backed);
@@ -45,7 +47,7 @@ void Request::respell_prompt() {
         }
         if (refusal != RespellRefusal::Eligible) return false;
         respell_offer(m, n, want, ctx, req_clip, first_image, runtime_.admit_backed, meet, best_cap);   // Eligible past the check above: commits meet and best_cap
-        best = &held;
+        best = held;
         from = name();
         return true;
     };
@@ -70,23 +72,30 @@ void Request::respell_prompt() {
         offer(held, [] { return std::string("a conversation parked in RAM"); });
     });
     std::vector<int32_t> stored;
+    const auto offer_stored = [&](std::span<const int32_t> held, const char* name) {
+        if (!offer(held, [&] { return std::string(name); })) return;
+        stored.assign(held.begin(), held.end());
+        best = stored;
+    };
     if (runtime_.disk.enabled())
-        runtime_.disk.each_live_ids(want_cvec, [&](const std::vector<int32_t>& held) {
-            if (offer(held, [] { return std::string("a conversation on disk"); })) {
-                stored = held;
-                best = &stored;
-            }
-        });
+        runtime_.disk.each_live_ids(want_cvec, [&](const std::vector<int32_t>& held) { offer_stored(held, "a conversation on disk"); });
+    // their checkpoints: a prompt that leaves a parked conversation at an earlier turn (an edited message, a reply
+    // regenerated, thinking the client drops) meets one of them, not the live end
+    runtime_.conversations->each_checkpoint_ids(want_cvec, [&](const std::vector<int32_t>& held) {
+        offer(held, [] { return std::string("a checkpoint parked in RAM"); });
+    });
+    if (runtime_.disk.enabled())
+        runtime_.disk.each_checkpoint_ids(want_cvec, [&](std::span<const int32_t> held) { offer_stored(held, "a checkpoint on disk"); });
     if (left.held > meet.held)
         basalt::log::info("basalt serve",
                           "a held spelling of %s was left: the respell grows the prompt to %lld tokens, "
                           "past the %lld the admission backed",
                           left_from.c_str(), (long long) respell_grown(left, n), (long long) runtime_.admit_backed);
-    if (best == nullptr || !respell_before_media(meet, first_image)) return;
+    if (best.empty() || !respell_before_media(meet, first_image)) return;
     const int64_t grown = respell_grown(meet, n);
     want = best_cap;
-    const int64_t at = std::mismatch(best->begin(), best->begin() + std::min<int64_t>((int64_t) best->size(), n), ids32.begin()).first - best->begin();
-    splice_held(best->data(), meet, ids32.data(), n, ids);
+    const int64_t at = std::mismatch(best.begin(), best.begin() + std::min<int64_t>((int64_t) best.size(), n), ids32.begin()).first - best.begin();
+    splice_held(best.data(), meet, ids32.data(), n, ids);
     ids32 = std::vector<int32_t>(ids.begin(), ids.end());
     runtime_.cur = ids;
     basalt::log::info("basalt serve", "prompt kept the ids of %s from token %lld on: the same bytes in other pieces "

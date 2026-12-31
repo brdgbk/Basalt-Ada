@@ -666,6 +666,17 @@ public:
             if (e.cvec == cvec && e.live.imgs.empty() && !e.live.ids.empty()) f(e.live.ids);
     }
 
+    /// Each picture-free checkpoint of the conversations parked with the control-vector state `cvec`, for a prompt that
+    /// leaves one before its live end; the references hold as long.  A merged chain is not ordered by depth, so all of
+    /// them are given.
+    template <class F>
+    void each_checkpoint_ids(bool cvec, F&& f) const {
+        for (const auto& e : entries_)
+            if (e.cvec == cvec)
+                for (auto c = e.checkpoints.rbegin(); c != e.checkpoints.rend(); ++c)
+                    if (c->imgs.empty() && !c->ids.empty()) f(c->ids);
+    }
+
     /// `m` reaches its entry through a checkpoint the entry holds a deeper one than: the prompt shares the
     /// conversation's start (a system prompt) and leaves it before its last turn boundary, so it is another
     /// conversation by the rule drop_superseded keeps one by.  A request copies that checkpoint out and the entry
